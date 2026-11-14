@@ -772,7 +772,7 @@ tbody tr{transition:background .15s}
     </div>
     <div style="display:flex;align-items:center;gap:10px">
       <div class="net-chip">
-        <span class="l">Résultat net</span>
+        <span class="l">Solde estimé ⚠</span>
         <span class="v" id="netChipVal">—</span>
       </div>
       <button class="dash-menu-btn" onclick="toggleDashMenu()" aria-label="Ouvrir le menu">☰</button>
@@ -1288,19 +1288,21 @@ const SEED_DEPENSES=[
 async function seedIfNeeded(){
   const s=await dbGet('meta/seeded');
   if(!s){
-    await dbSet('clients',SEED_CLIENTS);await dbSet('factures',SEED_FACTURES);await dbSet('locations',SEED_LOCATIONS);
+    if(!(await dbGet('clients')))await dbSet('clients',SEED_CLIENTS);
+    if(!(await dbGet('factures')))await dbSet('factures',SEED_FACTURES);
+    if(!(await dbGet('locations')))await dbSet('locations',SEED_LOCATIONS);
     const deps={};SEED_DEPENSES.forEach((d,i)=>{deps['D-'+String(i+1).padStart(3,'0')]=d;});
-    await dbSet('depenses',deps);await dbSet('meta/seeded',true);
+    if(!(await dbGet('depenses')))await dbSet('depenses',deps);await dbSet('meta/seeded',true);
   }
   const eqV=await dbGet('meta/equip_seeded_v1');
   if(!eqV){
-    await dbSet('equipements',SEED_EQUIPEMENTS);await dbSet('meta/equip_seeded_v1',true);
+    if(!(await dbGet('equipements')))await dbSet('equipements',SEED_EQUIPEMENTS);await dbSet('meta/equip_seeded_v1',true);
   }
   // Force update dépenses with observations if not done yet
   const obsV=await dbGet('meta/dep_obs_v1');
   if(!obsV){
     const deps={};SEED_DEPENSES.forEach((d,i)=>{deps['D-'+String(i+1).padStart(3,'0')]=d;});
-    await dbSet('depenses',deps);
+    // Migration historique désactivée : aucune donnée utilisateur ne doit être écrasée.
     await dbSet('meta/dep_obs_v1',true);
   }
 }
@@ -1412,18 +1414,18 @@ function renderApercu(){
         <div class="month-stat"><div class="l">Autres entrées</div><div class="v">${fmt(mAE)}</div></div>
         <div class="month-stat"><div class="l">Dépenses</div><div class="v">${fmt(mDep)}</div></div>
         <div class="month-stat"><div class="l">Locations</div><div class="v">${mLoc}</div></div>
-        <div class="month-stat ${mProfit>=0?'profit':'loss'}" style="grid-column:1/-1"><div class="l">Bénéfice</div><div class="v">${mProfit>=0?'+':''}${fmt(mProfit)}</div></div>
+        <div class="month-stat ${mProfit>=0?'profit':'loss'}" style="grid-column:1/-1"><div class="l">Facturé + autres entrées − dépenses (non comptable)</div><div class="v">${mProfit>=0?'+':''}${fmt(mProfit)}</div></div>
       </div>` : `<div class="month-empty">Aucune donnée enregistrée pour ${MOIS_FR[now.getMonth()].toLowerCase()} pour l'instant — ce module se remplit automatiquement dès la première facture, dépense ou autre entrée du mois.</div>`}
     </div>`;
   }
 
   document.getElementById('kpis').innerHTML=[
     ['Total facturé',fmt(totalF),'',false],
-    ['Total encaissé',fmt(totalEncaisse),'pos',false],
+    ['Encaissements historiques estimés ⚠',fmt(totalEncaisse),'pos',false],
     ['Autres entrées',fmt(totalAE),'pos',false],
     ['Solde à percevoir',fmt(totalSolde),totalSolde>0?'':'pos', true],
     ['Total dépenses',fmt(totalDep),'',false],
-    ['Résultat net',fmt(netResult),netResult>=0?'pos':'neg',false],
+    ['Solde estimé hors prêts ⚠',fmt(netResult),netResult>=0?'pos':'neg',false],
     ['Nouvelles demandes',nvl,'',false],
   ].map(([l,v,cls,click])=>click
     ?`<div class="kpi clickable" onclick="gotoSoldes()" title="Voir les factures impayées"><div class="kpi-label">${l} ↗</div><div class="kpi-val ${cls}">${v}</div></div>`
@@ -1931,7 +1933,7 @@ function resetLocFilter(){
 }
 
 function renderClients(){
-  if(hasFullAccess()) document.getElementById('c-form').innerHTML=`<div class="mini-form"><div class="fg"><label>ID</label><input id="cId" placeholder="C-039"></div><div class="fg"><label>Nom</label><input id="cN" placeholder="Nom du client"></div><div class="fg"><label>Contact</label><input id="cC" placeholder="07XXXXXXXX"></div><div class="fg"><label>Adresse</label><input id="cA" placeholder="Quartier…"></div><div class="fg" style="align-self:flex-end"><button class="btn btn-primary btn-sm" onclick="addClient()">+ Ajouter</button></div></div>`;
+  if(hasFullAccess()) document.getElementById('c-form').innerHTML=`<div class="mini-form"><div class="fg"><label>Nom</label><input id="cN" placeholder="Nom du client"></div><div class="fg"><label>Contact</label><input id="cC" placeholder="07XXXXXXXX"></div><div class="fg"><label>Adresse</label><input id="cA" placeholder="Quartier…"></div><div class="fg" style="align-self:flex-end"><button class="btn btn-primary btn-sm" onclick="addClient()">+ Ajouter</button></div></div>`;
   else document.getElementById('c-form').innerHTML='';
   const rows=Object.values(_clients).sort((a,b)=>a.id>b.id?1:-1).map(c=>`<tr><td>${c.id}</td><td>${c.nom}</td><td>${c.contact||'—'}</td><td>${c.adresse||'—'}</td>${hasFullAccess()?`<td style="white-space:nowrap"><button class="btn-edit" onclick="openEntityEdit('client','${c.id}')" title="Modifier" aria-label="Modifier">✏</button> <button class="btn-danger" onclick="delClient('${c.id}')" aria-label="Supprimer">✕</button></td>`:''} </tr>`).join('');
   document.getElementById('c-tbl').innerHTML=rows?`<div class="tbl-wrap"><table><tr><th>ID</th><th>Nom</th><th>Contact</th><th>Adresse</th>${hasFullAccess()?'<th></th>':''}</tr>${rows}</table></div>`:'<div class="empty">Aucun client.</div>';
@@ -2547,24 +2549,24 @@ async function addFacture(){
   const date    = document.getElementById('fDate').value || new Date().toISOString().slice(0,10);
   const total   = Number(document.getElementById('fT').value)||0;
   const acompte = Number(document.getElementById('fA').value)||0;
-  const statut  = document.getElementById('fS').value;
+  if(!client||!Number.isSafeInteger(total)||total<0||!Number.isSafeInteger(acompte)||acompte<0||acompte>total){ alert('Client, total et acompte valides requis.'); return; }
+  const statut  = total>0&&acompte===total?'Payé':acompte>0?'Acompte Payé':'Impayé';
   const solde   = total - acompte;
   
   // Generate location ID for this facture
-  const locId = await getNextLocationId();
+  const locId = phxUID('L');
   
   // Save facture
-  await dbSet('factures/'+locId, {id:locId, client, description:desc, forfait, date, total, acompte, solde, statut, location:locId});
-  
-  // Auto-create matching location
   const today = new Date().toISOString().slice(0,10);
   const autoStatut = date < today ? 'Terminée' : 'Réservée';
-  await dbSet('locations/'+locId, {id:locId, client, debut:date, fin:date, forfait, statut:autoStatut});
+  const updates={['factures/'+locId]:{id:locId,client,description:desc,forfait,date,total,acompte,solde,statut,location:locId},['locations/'+locId]:{id:locId,client,debut:date,fin:date,forfait,statut:autoStatut}};
+  if(acompte>0){const pid=phxUID('ENC');updates['paiements/'+pid]={id:pid,facture:locId,montant:acompte,date,mode:'Non précisé (saisie initiale)',createdAt:Date.now()};}
+  await phxMulti(updates);
   
   showToast('✅ Facture '+locId+' + location créées automatiquement', 'green');
   await renderDash();
 }
-async function delFacture(id){if(!hasFullAccess()||!confirm('Supprimer cette facture ?'))return;await dbDelete('factures',id);await renderDash();}
+async function delFacture(id){if(!hasFullAccess()||!confirm('Annuler cette facture ? Elle restera dans l’historique.'))return;await dbUpdate('factures',id,{statut:'Annulée',annuleeLe:new Date().toISOString()});await renderDash();}
 async function addLocation(){
   if(!hasFullAccess()) return;
   const client = document.getElementById('lC').value;
@@ -2574,31 +2576,28 @@ async function addLocation(){
   const statut = document.getElementById('lS').value;
   if(!debut){ showToast('⚠ Entrez une date de début', 'red'); return; }
   
-  const locId = await getNextLocationId();
+  const locId = phxUID('L');
   const equipement = collectEquipSelection();
   const materielExterne = document.getElementById('lExt') ? document.getElementById('lExt').value.trim() : '';
   // Save location with proper ID
-  await dbSet('locations/'+locId, {id:locId, client, debut, fin, forfait, statut, equipement, materielExterne, retourConfirme:false});
+  const newLocation={id:locId,client,debut,fin,forfait,statut,equipement,materielExterne,retourConfirme:false};
   
   // Auto-create matching facture (empty, to be filled)
   const existing = _factures[locId];
   if(!existing){
     const cl = _clients[client] || {};
-    await dbSet('factures/'+locId, {
-      id: locId, client, date: debut, location: locId,
-      description: '', forfait,
-      total:0, acompte:0, solde:0, statut:'En attente'
-    });
+    await phxMulti({['locations/'+locId]:newLocation,['factures/'+locId]:{id:locId,client,date:debut,location:locId,description:'',forfait,total:0,acompte:0,solde:0,statut:'En attente'}});
     showToast('✅ Location '+locId+' ajoutée + facture créée', 'green');
   } else {
+    await phxMulti({['locations/'+locId]:newLocation});
     showToast('✅ Location '+locId+' ajoutée', 'green');
   }
   await renderDash();
   // Update public calendar
   publishPublicData(Object.values(_locations));
 }
-async function delLocation(id){if(!hasFullAccess()||!confirm('Supprimer cette location ?'))return;await dbDelete('locations',id);await renderDash();}
-async function addClient(){if(!hasFullAccess())return;const id=document.getElementById('cId').value.trim();if(!id)return alert('ID requis (ex: C-039)');await dbSet('clients/'+id,{id,nom:document.getElementById('cN').value,contact:document.getElementById('cC').value,adresse:document.getElementById('cA').value});await renderDash();}
+async function delLocation(id){if(!hasFullAccess()||!confirm('Annuler cette location ? Elle restera dans l’historique.'))return;await dbUpdate('locations',id,{statut:'Annulée',annuleeLe:new Date().toISOString()});await renderDash();}
+async function addClient(){if(!hasFullAccess())return;const nom=document.getElementById('cN').value.trim();if(!nom)return alert('Nom requis');const id=phxUID('C');await dbSet('clients/'+id,{id,nom,contact:document.getElementById('cC').value.trim(),adresse:document.getElementById('cA').value.trim()});await renderDash();}
 async function delClient(id){if(!hasFullAccess()||!confirm('Supprimer ce client ?'))return;await dbDelete('clients',id);await renderDash();}
 // ── Équivalents des fonctions de répartition, pour la fenêtre de modification d'une dépense ──
 function toggleEdSourceSplit(){
@@ -4182,13 +4181,13 @@ async function exporterExcel(){
       ['', ''],
       ['INDICATEURS', 'MONTANT (FCFA)'],
       ['Total facturé', totalF],
-      ['Total encaissé (Locations)', totalEncaisse],
+      ['Encaissements historiques estimés', totalEncaisse],
       ['Total autres entrées', totalAE],
       ['Solde à percevoir', totalSolde],
       ['Total dépenses', totalDep],
       ['  dont financées par Locations', depLoc],
       ['  dont financées par Autres entrées', depAE],
-      ['Résultat net', resultat],
+      ['Solde estimé (non comptable)', resultat],
       ['', ''],
       ['Nombre de factures', fa.length],
       ['Nombre de clients', Object.keys(_clients).length],
@@ -4447,5 +4446,7 @@ document.querySelectorAll('a[href^="#"]').forEach(function(link){
   </div>
   <div class="inv-modal-content" id="inv-modal-content"></div>
 </div>
+<script src="phoenix-upgrade.js"></script>
+<script src="phoenix-operations.js"></script>
 </body>
 </html>

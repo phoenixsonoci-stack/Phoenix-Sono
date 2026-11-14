@@ -1,0 +1,35 @@
+PHOENIX SONO — SUITE DE LA CONFIGURATION (28 octobre 2026)
+VERSION D'ESSAI — NON DEPLOYEE
+
+AJOUTS DANS phoenix-operations.js
+- Onglet privé « Opérations & rentabilité ».
+- Coûts directs associés à une location, avec marge indicative calculée.
+- Gestion des modèles de forfaits : Standard, Puissance, Premium, Nuit complète.
+- Consultation de la disponibilité de chaque équipement à une date donnée, tenant compte des réservations non clôturées.
+- Fiche patrimoniale par équipement : coût d'acquisition unitaire, date de mise en service.
+- Données nouvelles stockées séparément sous coutsPrestations, forfaitsGestion, immobilisationsGestion.
+- Les données existantes ne sont pas effacées par ce module.
+
+RESTRICTIONS IMPORTANTES
+- Marges indicatives uniquement : les dépenses générales ne sont pas automatiquement affectées aux locations ; attention aux doublons de saisie ; les factures sans lien direct à une location peuvent être ignorées.
+- Le catalogue de forfaits ne remplit pas encore automatiquement les formulaires devis / location.
+- La disponibilité par date est une consultation ; la saisie historique des locations n'interdit pas encore toutes les surréservations.
+- Les fiches patrimoniales ne sont pas un registre d'immobilisations SYSCOHADA complet.
+- L'Excel existant n'inclut pas encore les trois nouveaux jeux de données.
+- L'import Excel existant ne gère que les créations et refuse les corrections des lignes déjà enregistrées.
+- Les statistiques financières antérieures restent dépendantes des paiements historiques non rapprochés.
+- Les règles d'accès Firebase à ces nouvelles collections doivent être autorisées de façon appropriée et vérifiées sur une copie de base.
+- Le site utilise des librairies CDN : une utilisation totalement hors ligne du site lui-même n'est pas garantie ; le classeur Excel est éditable hors connexion.
+
+VALIDATION EFFECTUEE
+- Analyse syntaxique Node.js des deux modules complémentaires : OK.
+- Liaison des scripts vérifiée dans index.html : OK.
+- Aucun essai connecté à Firebase et aucun déploiement effectués.
+
+AVANT TOUT DEPLOIEMENT UNIQUE
+1. Exporter/sauvegarder les données Firebase en entier.
+2. Tester sur une copie de la base avec les mêmes règles d'accès.
+3. Tester les scénarios de facturation, paiements historiques, remboursements, import et conflits Excel.
+4. Vérifier la synchronisation, les comptes de consultation, les calculs et les nouvelles collections.
+5. Faire approuver le résultat fonctionnel et les montants par les responsables.
+6. Réaliser seulement ensuite le déploiement final.

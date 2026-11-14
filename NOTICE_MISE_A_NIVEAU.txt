@@ -1,0 +1,40 @@
+PHOENIX SONO — VERSION DE TRAVAIL NON DÉPLOYÉE
+28 octobre 2026
+
+CONTENU
+- index.html : site existant avec corrections ciblées
+- phoenix-upgrade.js : module Trésorerie & Excel, paiements, prêts et remboursements
+
+INTÉGRÉ DANS CETTE VERSION
+- Prévention de réinitialisations intempestives des clients, factures, locations,
+  dépenses et inventaire lors du démarrage.
+- Identifiants automatiques uniques pour les nouveaux clients/locations/factures.
+- Création groupée facture+location dans Firebase.
+- Annulation non destructrice des factures et locations depuis les actions de suppression.
+- Validations de montants à la création des factures et enregistrement de l'acompte initial.
+- Module des prêts avec remboursements partiels et dates.
+- Journal des nouveaux paiements avec recalcul des soldes.
+- Export du classeur Excel multi-feuilles et import AVEC aperçu des nouveautés.
+- Import refuse les modifications conflictuelles d'enregistrements existants.
+- Distinction explicite encaissements historiques estimés / paiements documentés.
+- Libellés financiers anciens rectifiés pour ne plus présenter un solde de flux
+  comme un bénéfice comptable.
+
+IMPORTANT : NON TERMINÉ / NON VALIDÉ EN PRODUCTION
+- Les paiements historiques doivent être rapprochés manuellement : aucun
+  enregistrement comptable historique n'est inféré automatiquement.
+- L'import Excel n'applique PAS de modifications aux lignes existantes : conflit
+  signalé, à traiter manuellement dans l'interface. Pas de suppression importée.
+- La gestion des immobilisations, des forfaits, des marges par prestation, du
+  calendrier des équipements et du grand livre OHADA n'est pas reconstruite.
+- Pas de migration automatisée vers une comptabilité OHADA.
+- Pas de test en session Firebase authentifiée, ni de vérification des règles
+  Firebase en production.
+- L'export Excel contient des données de gestion sensibles : conserver en lieu sûr.
+- Une sauvegarde intégrale de Firebase avant toute installation est indispensable.
+- Vérifier droits Firebase, index des données, compatibilité navigateur, et mener
+  des tests de bout en bout sur une COPIE de la base avant déploiement unique.
+
+INSTALLATION
+Conserver index.html et phoenix-upgrade.js dans le MEME répertoire.
+Ne pas mettre en production avant les vérifications ci-dessus.

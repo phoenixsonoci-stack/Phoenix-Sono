@@ -1,0 +1,27 @@
+PHOENIX SONO — LIVRABLE INTÉGRÉ (28 octobre 2026)
+====================================================
+CONTENU
+index.html, phoenix-upgrade.js, phoenix-operations.js.
+
+AJOUTS
+- Synchronisation des modèles de forfait avec les tarifs dans la saisie de facture (sélection du forfait, application du tarif proposée).
+- Configuration optionnelle des quantités d'équipements des forfaits sous forme JSON ; les champs de location correspondants sont pré-remplis lorsque le HTML fournit les attributs data-eq-id.
+- Blocage des nouvelles réservations de matériel quand les dates se chevauchent et que les quantités dépassent le stock existant.
+- Classeur Excel complété avec CoutsPrestations, ForfaitsGestion, ImmobilisationsGestion.
+- Contrôle de version des modifications Excel autorisées : Clients, Locations, ForfaitsGestion et ImmobilisationsGestion ; les opérations financières existantes ne sont pas écrasées.
+- Rapprochement manuel explicite des acomptes historiques, avec montant, date, moyen de versement et confirmation.
+
+VÉRIFICATIONS EFFECTUÉES
+- node --check sur les scripts.
+- 4 tests logiques de réservation sur chevauchements et quantités.
+- Intégrité ZIP après construction.
+
+NON TESTÉ / NON GARANTI
+- Tests connectés à une copie de Firebase : IMPOSSIBLES sans export de base de données et règles de la base.
+- Tests de bout en bout navigateur : le navigateur de test a bloqué le chargement local et HTTP.
+- Synchronisation automatique des équipements en formulaire : dépend de la structure effective des champs de sélection et nécessite validation d'interface.
+- Toute migration depuis les anciens paiements nécessite vérification des justificatifs comptables, aucune date réelle n'est inventée.
+- Le modèle Excel et sa correspondance avec toutes les données historiques nécessitent une validation en environnement de recette avec copie des données réelles.
+
+IMPORTANT : NE PAS DÉPLOYER EN PRODUCTION SANS TESTS SUR COPIE FIREBASE.
+AUCUN DÉPLOIEMENT N'A ÉTÉ EFFECTUÉ.
