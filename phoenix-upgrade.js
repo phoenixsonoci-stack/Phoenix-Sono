@@ -1,59 +1,295 @@
-/* Phoenix Sono — gestion intégrée v2.0; aucun changement automatique des données existantes. */
+/* Gestion privée de Phoenix Sono. */
 'use strict';
-const PHX_TABLES={Clients:['id','nom','contact','adresse'],Locations:['id','client','debut','fin','forfait','statut'],Factures:['id','client','date','description','forfait','total','acompte','statut'],Paiements:['id','facture','date','montant','mode','note'],Depenses:['id','date','desc','montant','mode','obs'],AutresEntrees:['id','date','cat','desc','montant','mode'],Prets:['id','preteur','date','montant','mode','objet','echeance'],Remboursements:['id','pret','date','montant','mode','note'],CoutsPrestations:['id','location','description','montant','date'],ForfaitsGestion:['id','prix','details','equipements'],ImmobilisationsGestion:['id','cout','date']};
-const PHX_PATH={Clients:'clients',Locations:'locations',Factures:'factures',Paiements:'paiements',Depenses:'depenses',AutresEntrees:'autresEntrees',Prets:'prets',Remboursements:'remboursements',CoutsPrestations:'coutsPrestations',ForfaitsGestion:'forfaitsGestion',ImmobilisationsGestion:'immobilisationsGestion'};
-const PHX_PREFIX={Clients:'C',Locations:'L',Factures:'F',Paiements:'ENC',Depenses:'D',AutresEntrees:'AE',Prets:'PRE',Remboursements:'REM',CoutsPrestations:'COUT',ForfaitsGestion:'PACK',ImmobilisationsGestion:'ACTIF'};
-const phxEsc=s=>escapeHtml(String(s??''));
-const phxAmount=x=>{let n=Number(x);if(!Number.isFinite(n)||n<0||!Number.isSafeInteger(n))throw Error('Montant invalide : '+x);return n};
-const phxDate=x=>{let t=String(x||'').trim();if(!/^\d{4}-\d{2}-\d{2}$/.test(t)||Number.isNaN(Date.parse(t+'T00:00:00Z'))||new Date(t+'T00:00:00Z').toISOString().slice(0,10)!==t)throw Error('Date invalide (AAAA-MM-JJ) : '+t);return t};
-const phxToday=()=>new Date().toISOString().slice(0,10);
-const phxUID=(p)=>p+'-'+(configured?db.ref('phoenixIDs').push().key:crypto.randomUUID());
-async function phxRead(){const names=Object.keys(PHX_PATH);const list=await Promise.all(names.map(n=>dbGet(PHX_PATH[n])));return Object.fromEntries(names.map((n,i)=>[n,list[i]||{}]));}
-async function phxMulti(updates){
-  if(configured){await db.ref().update(updates);return;}
-  const grouped={};
-  for(const [path,value] of Object.entries(updates)){
-    const bits=path.split('/'),root=bits[0];
-    if(!grouped[root]) grouped[root]=JSON.parse(localStorage.getItem('phx:'+root)||'{}');
-    if(bits.length===2){if(value===null)delete grouped[root][bits[1]];else grouped[root][bits[1]]=value;}
-    else if(bits.length===3){grouped[root][bits[1]]=grouped[root][bits[1]]||{};grouped[root][bits[1]][bits[2]]=value;}
-    else throw Error('Chemin de mise à jour non pris en charge');
+
+const phxEsc = escapeHTML;
+const phxToday = () => new Date().toISOString().slice(0, 10);
+const phxUID = prefix => prefix + '-' + (configured ? db.ref('phoenixIDs').push().key : crypto.randomUUID());
+const phxSum = (rows, field = 'montant') => rows.reduce((sum, row) => sum + (Number(row[field]) || 0), 0);
+const phxCancelled = row => Boolean(row.archiveLe) || /^Annulé/.test(row.statut || '');
+const phxOrder = (a, b) => String(b[1].date || '').localeCompare(String(a[1].date || '')) || b[0].localeCompare(a[0]);
+const phxGet = id => document.getElementById(id);
+const phxValue = id => phxGet(id).value.trim();
+
+function phxAmount(value) {
+  const n = Number(String(value ?? '').replace(/[\s\u202f]/g, ''));
+  if (!Number.isSafeInteger(n) || n < 0) throw Error('Saisissez un montant entier positif ou nul en FCFA.');
+  return n;
+}
+
+function phxDate(value) {
+  const date = String(value ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date) throw Error('Date invalide. Utilisez AAAA-MM-JJ.');
+  return date;
+}
+
+async function phxMulti(updates) {
+  if (configured) return db.ref().update(updates);
+  const groups = new Map();
+  for (const [path, value] of Object.entries(updates)) {
+    const [group,key,...rest] = path.split('/');
+    if (!groups.has(group)) groups.set(group,(await dbGet(group))||{});
+    const data=groups.get(group);
+    if(rest.length) data[key]={...data[key],[rest[0]]:value};
+    else data[key]=value;
   }
-  Object.entries(grouped).forEach(([root,data])=>localStorage.setItem('phx:'+root,JSON.stringify(data)));
+  for (const [group, values] of groups) await dbSet(group, values);
 }
-const phxStat=(f,pay)=>{const total=Number(f.total)||0;const amount=pay.filter(p=>p.facture===f.id).reduce((a,p)=>a+(Number(p.montant)||0),0);return {total,amount,balance:Math.max(0,total-amount)};};
-async function phxLoad(){if(!hasFullAccess())return;const d=await phxRead();phxRender(d);}
-function phxRender(d){
- const pay=Object.values(d.Paiements),loans=Object.values(d.Prets),repay=Object.values(d.Remboursements);
- const borrowed=loans.reduce((s,r)=>s+(+r.montant||0),0),returned=repay.reduce((s,r)=>s+(+r.montant||0),0);
- const received=pay.reduce((s,r)=>s+(+r.montant||0),0);
- const legacy=Object.values(d.Factures).filter(f=>!pay.some(p=>p.facture===f.id));
- const historical=legacy.reduce((s,f)=>s+(f.statut==='Payé'?(+f.total||0):(+f.acompte||0)),0);
- const expenses=Object.values(d.Depenses).reduce((s,r)=>s+(+r.montant||0),0);
- const other=Object.values(d.AutresEntrees).reduce((s,r)=>s+(+r.montant||0),0);
- const claims=Object.values(d.Factures).reduce((s,f)=>s+ (pay.some(p=>p.facture===f.id)?phxStat(f,pay).balance:Math.max(0,(+f.total||0)-(f.statut==='Payé'?(+f.total||0):(+f.acompte||0)))),0);
- const node=document.getElementById('phx-kpi');if(node)node.innerHTML=`<div class="stat-cards"><div class="stat-card"><div class="sl">Encaissements documentés (nouveau journal)</div><div class="sv">${fmt(received)}</div></div><div class="stat-card"><div class="sl">Encaissements historiques estimés ⚠</div><div class="sv">${fmt(historical)}</div></div><div class="stat-card"><div class="sl">Créances estimées</div><div class="sv">${fmt(claims)}</div></div><div class="stat-card"><div class="sl">Prêts à rembourser</div><div class="sv">${fmt(borrowed-returned)}</div></div></div><p style="font-size:12px">Trésorerie de mouvements connus (hors solde initial et opérations non saisies) : <b>${fmt(received+historical+other+borrowed-expenses-returned)}</b>. Les encaissements historiques ne disposent pas tous d'un journal de paiements : ce chiffre reste provisoire et ne représente pas un bénéfice net.</p>`;
- const loansNode=document.getElementById('phx-loans');if(loansNode)loansNode.innerHTML='<div class="tbl-wrap"><table><tr><th>Prêteur</th><th>Reçu le</th><th>Objet</th><th>Prêt</th><th>Remboursé</th><th>Solde</th><th>Action</th></tr>'+loans.map(r=>{const rr=repay.filter(x=>x.pret===r.id).reduce((a,x)=>a+(+x.montant||0),0);return `<tr><td>${phxEsc(r.preteur)}</td><td>${phxEsc(r.date)}</td><td>${phxEsc(r.objet)}</td><td>${fmt(r.montant)}</td><td>${fmt(rr)}</td><td>${fmt(+r.montant-rr)}</td><td><button class="btn btn-ghost btn-sm" onclick="phxRepayPrompt('${phxEsc(r.id)}')" ${rr>=+r.montant?'disabled':''}>Rembourser</button></td></tr>`}).join('')+'</table></div>';
- const inv=document.getElementById('phx-payments');if(inv)inv.innerHTML='<div class="tbl-wrap"><table><tr><th>Facture</th><th>Client</th><th>Total</th><th>Encaissé (journal / héritage)</th><th>Solde</th><th>Action</th></tr>'+Object.entries(d.Factures).map(([id,f])=>{const ff={...f,id},p=pay.filter(x=>x.facture===id),v=phxStat(ff,p),a=p.length?v.amount:(f.statut==='Payé'?(+f.total||0):(+f.acompte||0));return `<tr><td>${phxEsc(id)}</td><td>${phxEsc(d.Clients[f.client]?.nom||f.client)}</td><td>${fmt(f.total)}</td><td>${fmt(a)}${p.length?'':' ⚠'}</td><td>${fmt(Math.max(0,(+f.total||0)-a))}</td><td><button class="btn btn-ghost btn-sm" onclick="phxPaymentPrompt('${phxEsc(id)}')">+ Paiement</button></td></tr>`}).join('')+'</table></div>';
+
+async function phxTransaction(path, update) {
+  if (configured) {
+    // Prime the local cache so a transaction on an older record can inspect it.
+    await db.ref(path).once('value');
+    const result = await db.ref(path).transaction(update, undefined, false);
+    if (!result.committed) throw Error('Cette opération ne correspond plus aux données. Actualisez puis vérifiez le dossier.');
+    return result.snapshot.val();
+  }
+  const [group, key] = path.split('/');
+  const values = (await dbGet(group)) || {};
+  const value = update(values[key] ?? null);
+  if (value === undefined) throw Error('Cette opération ne correspond plus aux données.');
+  values[key] = value;
+  await dbSet(group, values);
+  return value;
 }
-async function phxNewLoan(){if(!hasFullAccess())return;try{const preteur=document.getElementById('phx-preteur').value.trim(),montant=phxAmount(document.getElementById('phx-loanamount').value),date=phxDate(document.getElementById('phx-loandate').value||phxToday());if(!preteur||!montant)throw Error('Prêteur et montant positif obligatoires');const id=phxUID('PRE');await phxMulti({['prets/'+id]:{id,preteur,montant,date,mode:document.getElementById('phx-loanmode').value,objet:document.getElementById('phx-loanpurpose').value.trim(),createdAt:Date.now()}});await phxLoad();showToast('Prêt enregistré : '+fmt(montant),'green');}catch(e){alert(e.message)}}
-async function phxRepayPrompt(id){if(!hasFullAccess())return;try{const d=await phxRead(),r=d.Prets[id];if(!r)throw Error('Prêt introuvable');const paid=Object.values(d.Remboursements).filter(x=>x.pret===id).reduce((a,x)=>a+(+x.montant||0),0),remaining=+r.montant-paid;if(remaining<=0)throw Error('Prêt déjà remboursé');const amount=phxAmount(prompt('Remboursement de '+r.preteur+' (reste '+fmt(remaining)+') :',String(remaining)));if(!amount||amount>remaining)throw Error('Montant hors limite');const date=phxDate(prompt('Date du remboursement (AAAA-MM-JJ)',phxToday()));const mode=prompt('Moyen (Espèces, Mobile Money, Banque)', 'Espèces')||'Non précisé';const k=phxUID('REM');await phxMulti({['remboursements/'+k]:{id:k,pret:id,date,montant:amount,mode,createdAt:Date.now()}});await phxLoad();showToast('Remboursement enregistré','green');}catch(e){if(e.message!=='Montant invalide : null')alert(e.message)}}
-async function phxPaymentPrompt(id){if(!hasFullAccess())return;try{const d=await phxRead(),f=d.Factures[id];if(!f)throw Error('Facture introuvable');const hasJournal=Object.values(d.Paiements).some(p=>p.facture===id);if(!hasJournal&&(+f.acompte>0||f.statut==='Payé'))throw Error('Cette facture possède un encaissement historique non détaillé. Rapprochez d’abord les anciens paiements pour éviter une double comptabilisation.');const v=phxStat({...f,id},Object.values(d.Paiements));const amount=phxAmount(prompt('Nouveau paiement (solde '+fmt(v.balance)+')',String(v.balance)));if(!amount||amount>v.balance)throw Error('Montant supérieur au solde ou nul');const date=phxDate(prompt('Date (AAAA-MM-JJ)',phxToday()));const mode=prompt('Moyen de paiement','Espèces')||'Non précisé';const key=phxUID('ENC'),newPaid=v.amount+amount,upd={['paiements/'+key]:{id:key,facture:id,date,mode,montant:amount,createdAt:Date.now()},['factures/'+id+'/acompte']:newPaid,['factures/'+id+'/solde']:v.total-newPaid,['factures/'+id+'/statut']:newPaid>=v.total?'Payé':'Acompte Payé'};await phxMulti(upd);await renderDash();await phxLoad();showToast('Paiement enregistré','green');}catch(e){if(e.message!=='Montant invalide : null')alert(e.message)}}
-function phxWorkbook(d){const wb=XLSX.utils.book_new();const note=[['PHOENIX SONO — IMPORT / EXPORT V2'],['Les colonnes ID sont stables : ne changez pas un ID existant.'],['Nouvelles lignes : laissez ID vide.'],['Dates au format AAAA-MM-JJ ; montants entiers positifs, en FCFA.'],['Les données anciennes ne sont jamais supprimées par absence dans Excel.'],['Les changements aux clients, locations, forfaits et immobilisations exportés sont acceptés si la version de base correspond. Les écritures financières sont non modifiables.'],['Complétez Clients avant Locations, et Factures avant Paiements.'],['Les identifiants clients existants sont réutilisés ; pour un nouveau client, indiquez une référence TEMP-1.'],['Les paiements historiques doivent être rapprochés avant de créer des paiements supplémentaires.'],['L’importation affiche un aperçu, puis demande votre confirmation.']];XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(note),'Mode emploi');for(const [name,cols] of Object.entries(PHX_TABLES)){const items=Object.entries(d[name]).map(([key,r])=>cols.map(c=>c==='id'?key:(r[c]??'')));const ws=XLSX.utils.aoa_to_sheet([[...cols,'__base'],...Object.entries(d[name]).map(([key,r])=>[...cols.map(c=>c==='id'?key:(r[c]??'')),phxHash(r,cols)])]);ws['!cols']=cols.map(c=>({wch:c==='desc'||c==='objet'||c==='nom'?34:20}));XLSX.utils.book_append_sheet(wb,ws,name);}return wb;}
-async function phxExport(){if(!hasFullAccess())return;try{XLSX.writeFile(phxWorkbook(await phxRead()),'PhoenixSono_Saisie_HorsLigne_'+phxToday()+'.xlsx')}catch(e){alert('Export impossible : '+e.message)}}
-function phxHash(o,cols){return cols.filter(x=>x!=='id').map(k=>String(o[k]??'').length+':'+String(o[k]??'')).join('|')}
-let phxPending=null,phxImportBaseline=null;
-async function phxPreviewFile(input){if(!hasFullAccess())return;const file=input.files[0];if(!file)return;try{const wb=XLSX.read(await file.arrayBuffer(),{type:'array',cellDates:false});const d=await phxRead(),changes={},counts={},errors=[],conflicts=[];const tempClients={},tempReferences={};for(const name of Object.keys(PHX_TABLES)){const sheet=wb.Sheets[name];if(!sheet)continue;const rows=XLSX.utils.sheet_to_json(sheet,{defval:'',raw:false});const columns=PHX_TABLES[name];for(let i=0;i<rows.length;i++){const raw=rows[i];if(columns.every(c=>!String(raw[c]??'').trim()))continue;try{let id=String(raw.id||'').trim();const r={};for(const c of columns)if(c!=='id')r[c]=String(raw[c]??'').trim();if(name==='Clients'){if(!r.nom)throw Error('Nom requis');if(id.startsWith('TEMP-'))tempClients[id]=true;}else if(['Locations','Factures'].includes(name)){if(!r.client)throw Error('Client requis');if(!d.Clients[r.client]&&!tempClients[r.client])throw Error('Client inconnu : '+r.client)}else if(name==='Paiements'&&!d.Factures[r.facture]&&!changes['factures/'+r.facture]&&!tempReferences[r.facture])throw Error('Facture inconnue : '+r.facture);else if(name==='Remboursements'&&!d.Prets[r.pret]&&!changes['prets/'+r.pret]&&!tempReferences[r.pret])throw Error('Prêt inconnu : '+r.pret);
-if(['Locations'].includes(name)){phxDate(r.debut);phxDate(r.fin);if(r.fin<r.debut)throw Error('Fin avant début');}
-if(['Factures','Paiements','Depenses','AutresEntrees','Prets','Remboursements','CoutsPrestations'].includes(name)){const field=name==='Factures'?'total':'montant';r[field]=phxAmount(r[field]);if(name!=='Factures'&&!r[field])throw Error('Montant positif obligatoire');if(r.date)phxDate(r.date)}
-if(name==='ForfaitsGestion'){r.prix=phxAmount(r.prix||0)}if(name==='ImmobilisationsGestion'){r.cout=phxAmount(r.cout||0);if(r.date)phxDate(r.date)}if(name==='Factures'){r.acompte=phxAmount(r.acompte||0);if(r.acompte>r.total)throw Error('Acompte > total');r.solde=r.total-r.acompte;}
-if(!id)id=phxUID(PHX_PREFIX[name]);else if(id.startsWith('TEMP-')&&name!=='Clients'){const tmp=id;id=phxUID(PHX_PREFIX[name]);tempReferences[tmp]=id;}if(name==='Clients'&&id.startsWith('TEMP-')){const newId=phxUID('C');tempClients[id]=newId;id=newId;}
-if((name==='Locations'||name==='Factures')&&tempClients[r.client])r.client=tempClients[r.client];if(name==='Paiements'&&r.facture&&tempReferences[r.facture])r.facture=tempReferences[r.facture];if(name==='Remboursements'&&r.pret&&tempReferences[r.pret])r.pret=tempReferences[r.pret];if(name==='CoutsPrestations'&&r.location&&tempReferences[r.location])r.location=tempReferences[r.location];
-const old=d[name][id];if(old){const different=columns.filter(c=>c!=='id').some(c=>String(old[c]??'')!==String(r[c]??''));if(different){const base=raw.__base||'';const actual=phxHash(old,columns);const editable=['Clients','Locations','ForfaitsGestion','ImmobilisationsGestion'];if(editable.includes(name)&&base===actual){r.id=id;r.updatedAt=Date.now();changes[PHX_PATH[name]+'/'+id]={...old,...r};counts[name]=(counts[name]||0)+1;}else conflicts.push(name+' ligne '+(i+2)+' : '+id+' (écart de version ou écriture financière non modifiable)');}continue;}
-r.id=id;const path=PHX_PATH[name]+'/'+id;if(changes[path])throw Error('ID répété');changes[path]=r;counts[name]=(counts[name]||0)+1;
-}catch(e){errors.push(name+' ligne '+(i+2)+' : '+e.message)}}}
-phxImportBaseline={};for(const [path,record] of Object.entries(changes))if(record.updatedAt){const [group,key]=path.split('/');const name=Object.keys(PHX_PATH).find(n=>PHX_PATH[n]===group);phxImportBaseline[path]=phxHash(d[name][key],PHX_TABLES[name]);}phxPending=errors.length||conflicts.length?null:changes;document.getElementById('phx-preview').innerHTML=`<p><b>${Object.keys(changes).length}</b> nouvelles lignes. ${conflicts.length} conflits. ${errors.length} erreurs.</p>`+[...errors,...conflicts].slice(0,35).map(x=>'<p style="color:#f59e0b">⚠ '+phxEsc(x)+'</p>').join('')+`<p>${Object.entries(counts).map(([k,v])=>phxEsc(k)+': '+v).join(' · ')}</p><button class="btn btn-primary" onclick="phxCommit()" ${phxPending&&Object.keys(phxPending).length?'':'disabled'}>Valider l’importation des nouvelles lignes</button>`;
-}catch(e){phxPending=null;alert('Fichier non valide : '+e.message)}finally{input.value=''}}
-async function phxCommit(){if(!hasFullAccess()||!phxPending)return;const updates=phxPending;if(!confirm('Importer '+Object.keys(updates).length+' enregistrements ? Les anciennes données ne seront pas écrasées.'))return;try{const latest=await phxRead();for(const path of Object.keys(updates)){const [group,key]=path.split('/');const name=Object.keys(PHX_PATH).find(n=>PHX_PATH[n]===group);if(latest[name]?.[key]&&!updates[path].updatedAt)throw Error('Identifiant créé entretemps : '+key);if(latest[name]?.[key]&&updates[path].updatedAt){const cols=PHX_TABLES[name];const original=phxImportBaseline?.[path];if(!original||phxHash(latest[name][key],cols)!==original)throw Error('Conflit de modification depuis la prévisualisation : '+key);}}await phxMulti(updates);phxPending=null;document.getElementById('phx-preview').textContent='Importation effectuée.';await renderDash();await phxLoad();}catch(e){alert('Importation refusée : '+e.message)}}
-function phxInit(){const tabs=document.getElementById('dashTabs');if(!tabs||document.getElementById('p-phx-gestion'))return;const tab=document.createElement('div');tab.className='dash-tab';tab.dataset.tab='phx-gestion';tab.textContent='💼 Trésorerie & Excel';tabs.insertBefore(tab,tabs.querySelector('.dash-tab[data-tab="recus"]'));const panel=document.createElement('div');panel.className='dash-panel';panel.id='p-phx-gestion';panel.innerHTML=`<div class="panel-title">💼 Trésorerie, prêts et saisie hors ligne</div><p class="panel-sub">Gestion traçable. Les historiques non rapprochés sont signalés.</p><div id="phx-kpi"></div><h3>Prêt à l’entreprise</h3><div class="mini-form"><div class="fg"><label>Prêteur</label><input id="phx-preteur"></div><div class="fg"><label>Montant (FCFA)</label><input id="phx-loanamount" type="number" min="1"></div><div class="fg"><label>Date</label><input id="phx-loandate" type="date" value="${phxToday()}"></div><div class="fg"><label>Mode</label><select id="phx-loanmode"><option>Espèces</option><option>Mobile Money</option><option>Banque</option></select></div><div class="fg"><label>Objet</label><input id="phx-loanpurpose" placeholder="Achat de matériel…"></div><div class="fg"><label> </label><button class="btn btn-primary" onclick="phxNewLoan()">+ Enregistrer le prêt</button></div></div><div id="phx-loans"></div><h3>Encaissements par facture</h3><div id="phx-payments"></div><h3>Classeur Excel bidirectionnel</h3><p>Téléchargez les données, complétez le fichier hors ligne puis importez-le. Les fiches clients, locations, forfaits et équipements exportées peuvent être modifiées si aucun conflit n'est détecté. Les écritures financières ne sont jamais écrasées.</p><button class="btn btn-primary" onclick="phxExport()">📥 Exporter le classeur modifiable</button> <label class="btn btn-ghost">📤 Importer un classeur <input type="file" accept=".xlsx" style="display:none" onchange="phxPreviewFile(this)"></label><div id="phx-preview"></div>`;document.getElementById('p-apercu').parentNode.appendChild(panel);tab.addEventListener('click',()=>phxLoad());const old=window.renderDash;window.renderDash=async function(){await old();if(hasFullAccess())await phxLoad();};const oldRole=window.applyRoleTabVisibility;window.applyRoleTabVisibility=function(){oldRole();if(!hasFullAccess())tab.style.display='none';};}
+
+let phxLedger = null;
+const phxCollections = {
+  Clients:'clients', Locations:'locations', Factures:'factures', Paiements:'paiements',
+  Depenses:'depenses', AutresEntrees:'autresEntrees', Prets:'prets', Remboursements:'remboursements'
+};
+
+async function phxRead() {
+  const entries = await Promise.all(Object.entries(phxCollections).map(async ([name, path]) => [name, (await dbGet(path)) || {}]));
+  return Object.fromEntries(entries);
+}
+
+function phxMovements(d, id, record, loan = false) {
+  const group = loan ? d.Remboursements : d.Paiements;
+  const link = loan ? 'pret' : 'facture';
+  return [...Object.values(group).filter(row => row[link] === id), ...Object.values(record.mouvements || {})];
+}
+
+function phxInvoice(d, id, record = d.Factures[id]) {
+  const total = Number(record.total) || 0;
+  const movements = phxMovements(d, id, record);
+  const paid = phxSum(movements);
+  const cancelled = phxCancelled(record);
+  const pending = !cancelled && !movements.length && !record.historiqueVerifie &&
+    (Number(record.acompte) > 0 || record.statut === 'Payé' || record.historiqueInconnu);
+  const balance = cancelled || pending ? 0 : Math.max(0, total - paid);
+  const status = cancelled ? 'Archivée' : pending ? 'À vérifier' : !total ? 'Brouillon' :
+    !balance ? 'Payé' : paid ? 'Acompte Payé' : 'Impayé';
+  return {total, movements, paid, cancelled, pending, balance, status};
+}
+
+function phxSummary(d) {
+  const invoices = Object.entries(d.Factures).map(([id]) => phxInvoice(d,id));
+  // The flat journal may contain movements whose related invoice is missing.
+  // They still represent recorded cash and are surfaced for reconciliation.
+  const orphanPayments = Object.values(d.Paiements).filter(row => !Object.hasOwn(d.Factures, row.facture));
+  const payments = [...invoices.flatMap(invoice => invoice.movements), ...orphanPayments];
+  const loans = Object.entries(d.Prets);
+  const orphanRefunds = Object.values(d.Remboursements).filter(row => !Object.hasOwn(d.Prets, row.pret));
+  const refunds = [...loans.flatMap(([id, record]) => phxMovements(d,id,record,true)), ...orphanRefunds];
+  const borrowed = phxSum(loans.map(([, row]) => row));
+  const repaid = phxSum(refunds);
+  const received = phxSum(payments);
+  const other = phxSum(Object.values(d.AutresEntrees));
+  const expenses = phxSum(Object.values(d.Depenses).filter(row=>!phxCancelled(row)));
+  return {
+    payments, refunds, borrowed, repaid, received, other, expenses,
+    billed: invoices.reduce((sum, inv) => sum + (inv.cancelled ? 0 : inv.total), 0),
+    due: invoices.reduce((sum, inv) => sum + inv.balance, 0),
+    pending: invoices.filter(inv => inv.pending).length,
+    anomalies: orphanPayments.length + orphanRefunds.length + invoices.filter(inv => inv.paid > inv.total).length,
+    debt: loans.reduce((sum, [id, loan]) => sum + Math.max(0, Number(loan.montant) - phxSum(phxMovements(d,id,loan,true))), 0),
+    cash: received + other + borrowed - expenses - repaid
+  };
+}
+
+function phxReference(id, f) {
+  if (f.numero) return f.numero;
+  return /^(L|DEV)-\d+$/.test(id) ? 'PHX-' + (f.date || '').replace(/-/g,'') + id.split('-')[1] : id;
+}
+
+async function phxReserveSequence(path,count,existing,prefix,digits) {
+  const pattern=new RegExp('^'+prefix+'-(\\d+)$');
+  const highest=Object.entries(existing||{}).reduce((max,[id,row])=>{
+    for(const value of [id,row.id,row.numero,row.code]){
+      const match=pattern.exec(value||'');
+      const number=Number(match?.[1]);
+      if(Number.isSafeInteger(number)) max=Math.max(max,number);
+    }
+    return max;
+  },0);
+  const end=await phxTransaction('meta/'+path,current=>Math.max(Number(current)||0,highest)+count);
+  return Array.from({length:count},(_,i)=>prefix+'-'+String(end-count+i+1).padStart(digits,'0'));
+}
+
+async function phxReserveNumbers(count,existing) {
+  return phxReserveSequence('dernierNumeroFacture',count,existing||(await dbGet('factures')),'FAC',5);
+}
+
+async function phxReserveClientCodes(count,existing) {
+  return phxReserveSequence('dernierNumeroClient',count,existing,'C',3);
+}
+
+const phxName = value => String(value || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+  .toLocaleLowerCase('fr').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const phxPhone = value => String(value || '').replace(/\D/g,'').replace(/^225(?=\d{10}$)/,'');
+const phxModes = ['Espèces', 'Mobile Money', 'Virement', 'Autre / inconnu'];
+
+function phxClientMatch(clients, name, phone) {
+  if (Object.hasOwn(clients, name)) return name;
+  const sameName = Object.entries(clients).filter(([, row]) => phxName(row.nom) === phxName(name));
+  if (phone) {
+    const matches = sameName.filter(([, row]) => phxPhone(row.contact) === phone);
+    if (matches.length === 1) return matches[0][0];
+    if (sameName.length === 1 && !phxPhone(sameName[0][1].contact)) return sameName[0][0];
+    if (sameName.length) throw Error('Client homonyme ou téléphone différent. Indiquez son identifiant depuis l’onglet Clients.');
+    if (Object.values(clients).some(row => phxPhone(row.contact) === phone))
+      throw Error('Ce téléphone figure sur une fiche existante. Vérifiez le nom ou utilisez l’identifiant client.');
+  }
+  if (sameName.length > 1) throw Error('Plusieurs fiches portent ce nom. Indiquez l’identifiant client.');
+  return sameName[0]?.[0];
+}
+
+function phxInvoiceRecord(id, data, payment) {
+  const paid = payment?.montant || 0;
+  return { ...data, id, historiqueVerifie:true, acompte:paid, solde:data.total-paid,
+    statut:paid === data.total ? 'Payé' : paid ? 'Acompte Payé' : 'Impayé',
+    ...(payment ? {mouvements:{[payment.id]:payment}} : {}) };
+}
+
+async function phxAction(button, work) {
+  if (!hasFullAccess() || (button && button.disabled)) return;
+  if (button) button.disabled = true;
+  try { await work(); }
+  catch (error) { alert(error.message); }
+  finally { if (button) button.disabled = false; }
+}
+
+function phxPaymentFields(prefix) {
+  return `<div class="fg"><label for="${prefix}A">Montant reçu (FCFA)</label><input id="${prefix}A" type="number" min="0" step="1" value="0"></div>
+    <div class="fg"><label for="${prefix}PayDate">Date du versement</label><input id="${prefix}PayDate" type="date"></div>
+    <div class="fg"><label for="${prefix}Mode">Moyen de paiement</label><select id="${prefix}Mode">${phxModes.map(mode=>`<option>${mode}</option>`).join('')}</select></div>`;
+}
+
+function phxFirstPayment(prefix, total, facture) {
+  const montant = phxAmount(phxValue(prefix+'A'));
+  if (montant > total) throw Error('Le montant reçu dépasse le montant convenu.');
+  if (!montant) return null;
+  const date = phxDate(phxValue(prefix+'PayDate'));
+  if (date > phxToday()) throw Error('Le versement doit avoir déjà eu lieu.');
+  return {id:phxUID('ENC'), facture, date, montant, mode:phxValue(prefix+'Mode')};
+}
+
+async function phxPaymentPrompt(id) {
+  return phxRecordMovement(id, false);
+}
+
+async function phxRepayPrompt(id) {
+  return phxRecordMovement(id, true);
+}
+
+async function phxRecordMovement(id, loan) {
+  return phxAction(null, async () => {
+    const data = await phxRead();
+    const record = (loan ? data.Prets : data.Factures)[id];
+    if (!record) throw Error('Dossier introuvable.');
+    const inv = loan ? null : phxInvoice(data,id);
+    if (inv?.cancelled) throw Error('Cette facture est annulée.');
+    const reconcile = inv?.pending;
+    const limit = loan ? Number(record.montant) - phxSum(phxMovements(data,id,record,true)) : reconcile ? inv.total : inv.balance;
+    if (limit <= 0) throw Error('Aucun montant à verser.');
+    const raw = prompt(reconcile ? 'Montant historique réellement reçu. Saisissez 0 si vous avez vérifié qu’aucun règlement n’a eu lieu.' : `Montant du ${loan?'remboursement':'paiement'} (reste ${fmt(limit)})`, reconcile ? '' : String(limit));
+    if (raw === null) return;
+    if (!raw.trim()) throw Error('Saisissez le montant vérifié.');
+    const montant = phxAmount(raw);
+    if (montant > limit || (!reconcile && !montant)) throw Error('Montant hors limite.');
+    const dateInput = montant ? prompt('Date réelle du versement (AAAA-MM-JJ)', reconcile ? '' : phxToday()) : '';
+    if (dateInput === null) return;
+    const date = montant ? phxDate(dateInput) : '';
+    if (date > phxToday() || (loan && date < record.date)) throw Error('Date de versement incohérente.');
+    const modeInput = montant ? prompt('Moyen de paiement', 'Espèces') : '';
+    if (modeInput === null) return;
+    if (reconcile && !confirm(`Confirmer le montant historique vérifié de ${fmt(montant)} ?`)) return;
+    const movementId = phxUID(loan?'REM':'ENC');
+    const movement = {id:movementId, [loan?'pret':'facture']:id, montant, date, mode:modeInput.trim() || 'Inconnu'};
+    await phxTransaction((loan?'prets/':'factures/') + id, current => {
+      if (!current || phxCancelled(current)) return undefined;
+      const state = loan ? null : phxInvoice(data,id,current);
+      const remaining = loan ? Number(current.montant) - phxSum(phxMovements(data,id,current,true)) :
+        reconcile && state.pending ? state.total : state.balance;
+      if ((!loan && Boolean(reconcile) !== state.pending) || montant > remaining) return undefined;
+      const update = montant ? {mouvements:{...current.mouvements, [movementId]:movement}} : {};
+      if (loan) return {...current,...update};
+      const paid = state.paid + montant;
+      return {...current,...update,historiqueVerifie:true,acompte:paid,solde:state.total-paid,
+        statut:paid === state.total ? 'Payé' : paid ? 'Acompte Payé' : 'Impayé'};
+    });
+    await renderDash();
+    showToast(loan ? 'Remboursement enregistré' : reconcile ? 'Historique vérifié' : 'Paiement enregistré','green');
+  });
+}
+
+async function phxNewLoan(button) {
+  return phxAction(button, async () => {
+    const preteur = phxValue('phx-preteur'), montant = phxAmount(phxValue('phx-loanamount'));
+    const date = phxDate(phxValue('phx-loandate'));
+    if (!preteur || !montant || date > phxToday()) throw Error('Indiquez le prêteur, le montant reçu et la date réelle du prêt.');
+    const id = phxUID('PRE');
+    await dbSet('prets/'+id,{id,preteur,montant,date,mode:phxValue('phx-loanmode'),objet:phxValue('phx-loanpurpose')});
+    for (const field of ['phx-preteur','phx-loanamount','phx-loanpurpose']) phxGet(field).value = '';
+    await renderDash();
+    showToast('Prêt enregistré','green');
+  });
+}
+
+function phxTable(headers, rows) {
+  return rows.length ? `<div class="tbl-wrap"><table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>
+    ${rows.map(row=>`<tr>${row.map(cell=>`<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<div class="empty">Aucun enregistrement.</div>';
+}
+
+function phxMovementHistory(movements) {
+  return movements.length ? `<details><summary>${movements.length} versement(s)</summary>${[...movements]
+    .sort((a,b)=>String(b.date).localeCompare(String(a.date))).map(row=>`<div>${phxEsc(row.date)} · ${fmt(row.montant)} · ${phxEsc(row.mode)}</div>`).join('')}</details>` : '—';
+}
+
+function phxRender(d) {
+  if (!hasFullAccess()) return;
+  phxGet('phx-loans').innerHTML = phxTable(['Prêteur','Date','Objet','Reçu','Remboursé','Reste dû','Statut','Historique','Action'],
+    Object.entries(d.Prets).sort(phxOrder).map(([id, row]) => {
+      const movements = phxMovements(d,id,row,true), paid = phxSum(movements), remaining = Number(row.montant) - paid;
+      return [phxEsc(row.preteur),phxEsc(row.date),phxEsc(row.objet),fmt(row.montant),fmt(paid),fmt(Math.max(0,remaining)),
+        remaining < 0 ? 'Trop remboursé · à vérifier' : !remaining ? 'Remboursé' : paid ? 'Partiellement remboursé' : 'À rembourser',
+        phxMovementHistory(movements), remaining > 0 ? `<button class="btn btn-ghost btn-sm" data-repay="${phxEsc(id)}">Rembourser</button>` : '—'];
+    }));
+  phxGet('phx-loans').querySelectorAll('[data-repay]').forEach(button => button.onclick = () => phxRepayPrompt(button.dataset.repay));
+}
+
+function phxInit() {
+  const tabs = phxGet('dashTabs');
+  const tab = document.createElement('div');
+  tab.className = 'dash-tab';
+  tab.dataset.tab = 'phx-gestion';
+  tab.textContent = 'Prêts & Excel';
+  tabs.insertBefore(tab,tabs.querySelector('[data-tab="recus"]'));
+  const panel = document.createElement('div');
+  panel.className = 'dash-panel';
+  panel.id = 'p-phx-gestion';
+  panel.innerHTML = `<div class="panel-title">Prêts à Phoenix Sono</div>
+    <div class="mini-form">
+      <div class="fg"><label for="phx-preteur">Prêteur</label><input id="phx-preteur"></div>
+      <div class="fg"><label for="phx-loanamount">Montant reçu (FCFA)</label><input id="phx-loanamount" type="number" min="1" step="1"></div>
+      <div class="fg"><label for="phx-loandate">Date de réception</label><input id="phx-loandate" type="date" value="${phxToday()}"></div>
+      <div class="fg"><label for="phx-loanmode">Moyen</label><select id="phx-loanmode">${phxModes.map(mode=>`<option>${mode}</option>`).join('')}</select></div>
+      <div class="fg"><label for="phx-loanpurpose">Objet</label><input id="phx-loanpurpose"></div>
+      <div class="fg"><button class="btn btn-primary" onclick="phxNewLoan(this)">Enregistrer le prêt</button></div>
+    </div><div id="phx-loans"></div>
+    <div id="phx-loans-excel"></div>`;
+  phxGet('p-apercu').parentNode.appendChild(panel);
+}
+
 phxInit();
