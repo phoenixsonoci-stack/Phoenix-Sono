@@ -73,18 +73,27 @@ function phxMovements(d, id, record, loan = false) {
 function phxInvoice(d, id, record = d.Factures[id]) {
   const total = Number(record.total) || 0;
   const movements = phxMovements(d, id, record);
-  const paid = phxSum(movements);
   const cancelled = phxCancelled(record);
-  const pending = !cancelled && !movements.length && !record.historiqueVerifie &&
-    (Number(record.acompte) > 0 || record.statut === 'Payé' || record.historiqueInconnu);
+  const pending = !cancelled && !movements.length && !record.historiqueVerifie && record.historiqueInconnu === true;
+  let historicalPaid = Math.max(0, Number(record.encaissementAnterieur) || 0);
+  if(record.encaissementAnterieur == null && !movements.length && !record.historiqueVerifie && !record.historiqueInconnu){
+    const originalStatus = phxName(record.statutAvantArchivage || record.statut);
+    const storedAdvance = record.acompte == null || record.acompte === '' ? null : Number(record.acompte);
+    const storedBalance = record.solde == null || record.solde === '' ? total : Number(record.solde);
+    const entered = Number.isFinite(storedAdvance) ? storedAdvance : total - storedBalance;
+    // A legacy "Payé" marks the full invoice as settled. Its advance can be an earlier instalment.
+    historicalPaid = ['paye','payee','regle','reglee'].includes(originalStatus) ? total :
+      Math.min(total,Math.max(0,entered || 0));
+  }
+  const paid = historicalPaid + phxSum(movements);
   const balance = cancelled || pending ? 0 : Math.max(0, total - paid);
   const status = cancelled ? 'Archivée' : pending ? 'À vérifier' : !total ? 'Brouillon' :
     !balance ? 'Payé' : paid ? 'Acompte Payé' : 'Impayé';
-  return {total, movements, paid, cancelled, pending, balance, status};
+  return {total, movements, historicalPaid, paid, cancelled, pending, balance, status};
 }
 
 function phxSummary(d) {
-  const invoices = Object.entries(d.Factures).map(([id]) => phxInvoice(d,id));
+  const invoices = Object.entries(d.Factures).map(([id]) => ({id,...phxInvoice(d,id)}));
   // The flat journal may contain movements whose related invoice is missing.
   // They still represent recorded cash and are surfaced for reconciliation.
   const orphanPayments = Object.values(d.Paiements).filter(row => !Object.hasOwn(d.Factures, row.facture));
@@ -94,11 +103,15 @@ function phxSummary(d) {
   const refunds = [...loans.flatMap(([id, record]) => phxMovements(d,id,record,true)), ...orphanRefunds];
   const borrowed = phxSum(loans.map(([, row]) => row));
   const repaid = phxSum(refunds);
-  const received = phxSum(payments);
+  const historicalPayments = invoices.filter(row=>row.historicalPaid>0).map(row=>({
+    facture:row.id,montant:row.historicalPaid,mode:'Historique repris de la facture'
+  }));
+  const historicalReceived = phxSum(historicalPayments);
+  const received = phxSum(payments) + historicalReceived;
   const other = phxSum(Object.values(d.AutresEntrees));
   const expenses = phxSum(Object.values(d.Depenses).filter(row=>!phxCancelled(row)));
   return {
-    payments, refunds, borrowed, repaid, received, other, expenses,
+    payments, historicalPayments, historicalReceived, refunds, borrowed, repaid, received, other, expenses,
     billed: invoices.reduce((sum, inv) => sum + (inv.cancelled ? 0 : inv.total), 0),
     due: invoices.reduce((sum, inv) => sum + inv.balance, 0),
     pending: invoices.filter(inv => inv.pending).length,
@@ -226,7 +239,7 @@ async function phxRecordMovement(id, loan) {
       const update = montant ? {mouvements:{...current.mouvements, [movementId]:movement}} : {};
       if (loan) return {...current,...update};
       const paid = state.paid + montant;
-      return {...current,...update,historiqueVerifie:true,acompte:paid,solde:state.total-paid,
+      return {...current,...update,historiqueVerifie:true,encaissementAnterieur:state.historicalPaid,acompte:paid,solde:state.total-paid,
         statut:paid === state.total ? 'Payé' : paid ? 'Acompte Payé' : 'Impayé'};
     });
     await renderDash();
@@ -252,9 +265,11 @@ function phxTable(headers, rows) {
     ${rows.map(row=>`<tr>${row.map(cell=>`<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<div class="empty">Aucun enregistrement.</div>';
 }
 
-function phxMovementHistory(movements) {
-  return movements.length ? `<details><summary>${movements.length} versement(s)</summary>${[...movements]
-    .sort((a,b)=>String(b.date).localeCompare(String(a.date))).map(row=>`<div>${phxEsc(row.date)} · ${fmt(row.montant)} · ${phxEsc(row.mode)}</div>`).join('')}</details>` : '—';
+function phxMovementHistory(movements, historicalPaid=0) {
+  const history = historicalPaid ? `<div>Historique sans date de versement · ${fmt(historicalPaid)}</div>` : '';
+  const rows = [...movements].sort((a,b)=>String(b.date).localeCompare(String(a.date)))
+    .map(row=>`<div>${phxEsc(row.date)} · ${fmt(row.montant)} · ${phxEsc(row.mode)}</div>`).join('');
+  return rows ? `<details><summary>${movements.length} versement(s)${history?' + historique':''}</summary>${history}${rows}</details>` : history || '—';
 }
 
 function phxRender(d) {

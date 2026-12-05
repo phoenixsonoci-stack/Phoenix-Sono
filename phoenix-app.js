@@ -371,14 +371,15 @@ function renderApercu(){
   netChip.textContent=cashReady?fmt(totals.cash):'—';
   netChip.className=cashReady?'v '+(totals.cash>=0?'pos':'neg'):'v';
   document.getElementById('kpis').innerHTML=[
-    ['Versements clients',paymentsReady?totals.received:null], ['Montant facturé',phxAvailable('factures')?totals.billed:null], ['Reste à encaisser (vérifié)',paymentsReady?totals.due:null],
+    ['Versements clients',paymentsReady?totals.received:null], ['Montant facturé',phxAvailable('factures')?totals.billed:null], ['Reste à encaisser',paymentsReady?totals.due:null],
     ['Autres entrées',phxAvailable('autresEntrees')?totals.other:null], ['Dépenses',phxAvailable('depenses')?totals.expenses:null],
     ['Prêts reçus',phxAvailable('prets')?totals.borrowed:null], ['Prêts remboursés',loansReady?totals.repaid:null],
     ['Dette restante',loansReady?totals.debt:null], ['Solde des mouvements saisis',cashReady?totals.cash:null]
   ].map(([label,value])=>card(label,value)).join('');
   document.getElementById('solde-alert').innerHTML =
+    (paymentsReady&&totals.historicalReceived ? `<p>Le cumul inclut ${fmt(totals.historicalReceived)} repris des anciennes factures. Ces versements sans date connue ne sont pas affectés à un mois.</p>` : '') +
     (paymentsReady&&totals.pending ? `<p><button class="btn btn-ghost btn-sm" onclick="gotoTab('factures'); clearSoldesFilter();">${totals.pending} facture(s) avec encaissement à vérifier</button></p>` : '') +
-    (paymentsReady&&totals.due ? '<button class="btn btn-ghost btn-sm" onclick="gotoSoldes()">Voir les soldes clients vérifiés</button>' : '') +
+    (paymentsReady&&totals.due ? '<button class="btn btn-ghost btn-sm" onclick="gotoSoldes()">Voir les soldes clients</button>' : '') +
     (cashReady&&totals.anomalies ? `<p>${totals.anomalies} mouvement(s) ou dossier(s) à contrôler (paiement orphelin, excédentaire ou sur facture annulée).</p>` : '');
   const month = phxToday().slice(0,7);
   const inMonth = rows => phxSum(rows.filter(row=>String(row.date||'').startsWith(month)));
@@ -696,7 +697,7 @@ function renderFactures(){
     return [[phxEsc(phxReference(id,f)),phxEsc(f.date),clientName(f.client),phxEsc(f.description),fmt(v.total),
       !paymentsReady?'Indisponible':v.pending?'À vérifier':fmt(v.paid),
       !paymentsReady||v.pending?'—':fmt(v.balance), !paymentsReady&&!v.cancelled?'Paiements indisponibles':phxEsc(v.status),
-      paymentsReady?phxMovementHistory(v.movements):'—',action+' '+documentButtons]];
+      paymentsReady?phxMovementHistory(v.movements,v.historicalPaid):'—',action+' '+documentButtons]];
   });
   table.innerHTML=`<button class="btn btn-ghost btn-sm" style="margin-bottom:8px" onclick="phxShowArchivedInvoices=!phxShowArchivedInvoices;clearSoldesFilter()">${phxShowArchivedInvoices?'Factures actives':'Factures archivées'}</button>`+phxTable(['Référence','Date','Client','Prestation','Montant','Reçu','Reste dû','Statut','Versements','Actions'],rows);
   table.querySelectorAll('[data-action]').forEach(button=>{
@@ -1482,7 +1483,7 @@ async function addLocation(button){
 function phxArchiveNotice(d,id){
   const v=phxInvoice(d,id);
   if(v.pending) return 'Le versement historique reste à vérifier. Confirmez uniquement si vous abandonnez cette créance et souhaitez retirer la facture des listes actives.';
-  if(v.paid) return 'Les '+fmt(v.paid)+' déjà encaissés resteront dans le journal. Le reste dû sera retiré des créances.';
+  if(v.paid) return 'Les '+fmt(v.paid)+' déjà encaissés resteront dans le calcul du solde. Le reste dû sera retiré des créances.';
   return 'La facture disparaîtra des listes actives, des relances et des totaux facturés.';
 }
 
@@ -1493,7 +1494,7 @@ async function phxArchiveInvoice(data,id){
     const state=phxInvoice(data,id,current);
     if(state.paid!==expected.paid||state.pending!==expected.pending||state.total!==expected.total) return undefined;
     return {...current,archiveLe:phxToday(),statutAvantArchivage:current.statut||'',statut:'Annulée',
-      soldeAbandonne:state.pending?null:state.balance};
+      encaissementAnterieur:state.historicalPaid,soldeAbandonne:state.pending?null:state.balance};
   });
 }
 
@@ -2345,7 +2346,7 @@ async function saveEntityEdit(){
         if(total<v.paid || (v.pending && (total!==v.total || client!==current.client)) ||
            (v.paid && client!==current.client) || (current.location && client!==current.client)) return undefined;
         const fields={client,date,description,forfait,total,...(numero && !current.numero ? {numero} : {})};
-        return v.pending?{...current,...fields}:{...current,...fields,acompte:v.paid,solde:total-v.paid,
+        return v.pending?{...current,...fields}:{...current,...fields,encaissementAnterieur:v.historicalPaid,acompte:v.paid,solde:total-v.paid,
           statut:total===v.paid?'Payé':v.paid?'Acompte Payé':'Impayé'};
       });
 
@@ -3211,7 +3212,7 @@ async function exporterExcel(btn){
 
     // ── TÉLÉCHARGEMENT ──
     const ledgerTabs = [
-      ['Versements', [['Date','Facture','Montant (FCFA)','Moyen'],...summary.payments.map(row=>[
+      ['Versements', [['Date','Facture','Montant (FCFA)','Moyen'],...[...summary.payments,...summary.historicalPayments].map(row=>[
         row.date||'',_factures[row.facture]?phxReference(row.facture,_factures[row.facture]):row.facture||'',row.montant,row.mode||''])]],
       ['Prêts', [['ID','Date','Prêteur','Objet','Reçu (FCFA)','Remboursé (FCFA)','Reste dû (FCFA)'],
         ...Object.entries(phxLedger.Prets).sort(phxOrder).map(([id,row])=>{
