@@ -35,6 +35,8 @@ function canManageLeads(){ return hasFullAccess() || role==='marketing'; }
 
 let role=null, db=null, configured=false, _showSoldesOnly=false;
 let phxShowArchivedInvoices=false, phxShowArchivedLocations=false;
+let phxMissing=new Set();
+const phxAvailable=(...keys)=>keys.every(key=>!phxMissing.has(key));
 
 // ── SÉCURITÉ : échappement HTML pour toute donnée saisie par le public ──
 function escapeHTML(str){
@@ -308,27 +310,54 @@ async function renderDash(){
   const [dem,eq,dv,pv,recus,lo,cl,fa,de,ae,pay,loans,refunds] = results.map(result => result.status === 'fulfilled' ? result.value || {} : {});
   _demandes=dem; _equipements=eq; _devis=dv; _pv=pv; _recus=recus; _locations=lo; _clients=cl;
   _factures=fa; _depenses=Object.fromEntries(Object.entries(de).filter(([,d])=>!phxCancelled(d))); _autresEntrees=ae;
-  const missing = keys.filter((_,index)=>results[index].status==='rejected');
-  const financial = ['locations','clients','factures','depenses','autresEntrees','paiements','prets','remboursements'];
-  phxLedger = role!=='marketing' && !missing.some(key=>financial.includes(key)) ? {
+  phxMissing=new Set(keys.filter((_,index)=>results[index].status==='rejected'));
+  phxLedger=role==='marketing'?null:{
     Locations:lo,Clients:cl,Factures:fa,Depenses:_depenses,AutresEntrees:ae,Paiements:pay,Prets:loans,Remboursements:refunds
-  } : null;
-  const warning = document.getElementById('gestion-chargement');
-  warning.hidden = !missing.length || role==='marketing';
-  warning.textContent = missing.length ? 'Certaines données ne sont pas accessibles. Rechargez la page ou vérifiez les droits du compte.' : '';
-  renderLocations(); renderDemandes(); renderPub(); renderMarketing(); loadPubGallery();
-  if(role==='marketing') { renderIA(); return; }
-  renderApercu(); renderFactures(); renderClients(); renderDepenses(); renderInventaire();
-  renderDevis(); renderIA(); renderAutresEntrees(); renderPV(); renderRecus();
+  };
+  const labels={demandes:'Demandes',equipements:'Inventaire',devis:'Devis',pv:'PV',recus:'Reçus',
+    locations:'Locations',clients:'Clients',factures:'Factures',depenses:'Dépenses',autresEntrees:'Autres entrées',
+    paiements:'Journal des paiements',prets:'Prêts',remboursements:'Journal des remboursements'};
+  const warning=document.getElementById('gestion-chargement');
+  warning.hidden=!phxMissing.size;
+  warning.textContent=phxMissing.size?'Données non chargées — '+[...phxMissing].map(key=>labels[key]).join(', ')+'. Les autres rubriques restent disponibles.':'';
+  for(const [i,result] of results.entries()) if(result.status==='rejected'){
+    console.warn('Chargement Firebase',keys[i],result.reason?.code||result.reason?.message||'erreur inconnue');
+  }
+  const render=(key,table,handler,form)=>{
+    if(phxAvailable(key)) handler();
+    else {
+      const node=document.getElementById(table);
+      if(node) node.textContent=labels[key]+' : lecture indisponible.';
+      const fields=form&&document.getElementById(form);
+      if(fields) fields.innerHTML='';
+    }
+  };
+  render('locations','l-tbl',renderLocations,'l-form');
+  render('demandes','dem-tbl',renderDemandes);
+  renderPub(); renderMarketing(); loadPubGallery();
+  if(role==='marketing'){ renderIA(); return; }
+  renderApercu();
+  renderFactures();
+  render('clients','c-tbl',renderClients,'c-form');
+  render('depenses','d-tbl',renderDepenses,'d-form');
+  render('equipements','inv-tbl',renderInventaire,'inv-form');
+  render('devis','dv-tbl',renderDevis,'dv-form');
+  renderIA();
+  render('autresEntrees','ae-tbl',renderAutresEntrees,'ae-form');
+  render('pv','pv-list',renderPV);
+  render('recus','recus-list',renderRecus);
   phxMountExcel();
-  if(phxLedger) phxRender(phxLedger);
-  else document.getElementById('phx-loans').textContent='Données financières indisponibles.';
-  if(hasFullAccess() && !missing.includes('locations')) publishPublicData(Object.values(lo)).catch(console.warn);
+  if(phxAvailable('prets','remboursements')&&phxLedger) phxRender(phxLedger);
+  else document.getElementById('phx-loans').textContent='Le suivi des prêts est incomplet. Vérifiez les droits sur les rubriques indiquées.';
+  if(hasFullAccess()&&phxAvailable('locations')) publishPublicData(Object.values(lo)).catch(console.warn);
 }
 
 function renderApercu(){
   const exportArea = document.getElementById('export-btn-area');
-  exportArea.innerHTML = hasFullAccess() && phxLedger ?
+  const paymentsReady=phxAvailable('factures','paiements');
+  const loansReady=phxAvailable('prets','remboursements');
+  const cashReady=paymentsReady&&loansReady&&phxAvailable('autresEntrees','depenses');
+  exportArea.innerHTML = hasFullAccess() && phxLedger && cashReady && phxAvailable('clients','locations') ?
     '<button class="btn btn-ghost" onclick="exporterExcel(this)">Exporter le rapport Excel</button>' : '';
   const netChip = document.getElementById('netChipVal');
   if(!phxLedger){
@@ -338,25 +367,27 @@ function renderApercu(){
     return;
   }
   const d=phxLedger, totals=phxSummary(d);
-  const card = (label,value) => `<div class="kpi"><div class="kpi-label">${label}</div><div class="kpi-val">${fmt(value)}</div></div>`;
-  netChip.textContent=fmt(totals.cash);
-  netChip.className='v '+(totals.cash>=0?'pos':'neg');
+  const card = (label,value) => `<div class="kpi"><div class="kpi-label">${label}</div><div class="kpi-val">${value==null?'Indisponible':fmt(value)}</div></div>`;
+  netChip.textContent=cashReady?fmt(totals.cash):'—';
+  netChip.className=cashReady?'v '+(totals.cash>=0?'pos':'neg'):'v';
   document.getElementById('kpis').innerHTML=[
-    ['Locations encaissées',totals.received], ['Montant facturé',totals.billed], ['Reste à encaisser (vérifié)',totals.due],
-    ['Autres entrées',totals.other], ['Dépenses',totals.expenses], ['Prêts reçus',totals.borrowed],
-    ['Prêts remboursés',totals.repaid], ['Dette restante',totals.debt], ['Solde des mouvements saisis',totals.cash]
+    ['Versements clients',paymentsReady?totals.received:null], ['Montant facturé',phxAvailable('factures')?totals.billed:null], ['Reste à encaisser (vérifié)',paymentsReady?totals.due:null],
+    ['Autres entrées',phxAvailable('autresEntrees')?totals.other:null], ['Dépenses',phxAvailable('depenses')?totals.expenses:null],
+    ['Prêts reçus',phxAvailable('prets')?totals.borrowed:null], ['Prêts remboursés',loansReady?totals.repaid:null],
+    ['Dette restante',loansReady?totals.debt:null], ['Solde des mouvements saisis',cashReady?totals.cash:null]
   ].map(([label,value])=>card(label,value)).join('');
   document.getElementById('solde-alert').innerHTML =
-    (totals.pending ? `<p><button class="btn btn-ghost btn-sm" onclick="gotoTab('factures'); clearSoldesFilter();">${totals.pending} facture(s) avec encaissement à vérifier</button></p>` : '') +
-    (totals.due ? '<button class="btn btn-ghost btn-sm" onclick="gotoSoldes()">Voir les soldes clients vérifiés</button>' : '') +
-    (totals.anomalies ? `<p>${totals.anomalies} mouvement(s) ou dossier(s) à contrôler (paiement orphelin, excédentaire ou sur facture annulée).</p>` : '');
+    (paymentsReady&&totals.pending ? `<p><button class="btn btn-ghost btn-sm" onclick="gotoTab('factures'); clearSoldesFilter();">${totals.pending} facture(s) avec encaissement à vérifier</button></p>` : '') +
+    (paymentsReady&&totals.due ? '<button class="btn btn-ghost btn-sm" onclick="gotoSoldes()">Voir les soldes clients vérifiés</button>' : '') +
+    (cashReady&&totals.anomalies ? `<p>${totals.anomalies} mouvement(s) ou dossier(s) à contrôler (paiement orphelin, excédentaire ou sur facture annulée).</p>` : '');
   const month = phxToday().slice(0,7);
   const inMonth = rows => phxSum(rows.filter(row=>String(row.date||'').startsWith(month)));
   const received = inMonth(totals.payments), other = inMonth(Object.values(d.AutresEntrees)), expenses = inMonth(Object.values(d.Depenses));
   const loans = inMonth(Object.values(d.Prets)), refunds = inMonth(totals.refunds);
   document.getElementById('month-point').innerHTML = `<h3>Mouvements du mois · ${month}</h3><div class="stat-cards">${[
-    ['Versements clients',received],['Autres entrées',other],['Dépenses',expenses],['Prêts reçus',loans],
-    ['Remboursements',refunds],['Variation du mois',received+other+loans-expenses-refunds]
+    ['Versements clients',paymentsReady?received:null], ['Autres entrées',phxAvailable('autresEntrees')?other:null],
+    ['Dépenses',phxAvailable('depenses')?expenses:null], ['Prêts reçus',phxAvailable('prets')?loans:null],
+    ['Remboursements',loansReady?refunds:null], ['Variation du mois',cashReady?received+other+loans-expenses-refunds:null]
   ].map(([label,value])=>card(label,value)).join('')}</div><p class="panel-sub">Le solde des mouvements part de zéro. Le solde bancaire ou la caisse réelle peuvent inclure un solde de départ et des opérations à saisir.</p>`;
 }
 
@@ -627,7 +658,7 @@ function phxClientOptions(withId=false){
 
 function phxPrintable(key){
   const f=_factures[key];
-  if(!phxLedger || !f || !f.total || phxCancelled(f) || phxInvoice(phxLedger,key).pending)
+  if(!phxLedger || !phxAvailable('factures','paiements','clients') || !f || !f.total || phxCancelled(f) || phxInvoice(phxLedger,key).pending)
     { alert('Complétez la facture ou vérifiez son paiement avant de générer le document.'); return null; }
   const invoice=phxInvoice(phxLedger,key);
   return {...f,acompte:invoice.paid,solde:invoice.balance,statut:invoice.status};
@@ -638,7 +669,8 @@ function renderFactures(){
   const billedLocations = new Set(Object.entries(_factures).map(([id,f])=>f.location||id));
   const unbilled = Object.entries(_locations).filter(([id,l])=>!phxCancelled(l)&&!billedLocations.has(id))
     .map(([id,l])=>`<option value="${phxEsc(id)}">${phxEsc(id)} · ${phxEsc(l.debut)} · ${clientName(l.client)}</option>`).join('');
-  el.innerHTML=hasFullAccess()&&phxLedger?`<details><summary class="btn btn-primary btn-sm">+ Ajouter une facture</summary><p class="panel-sub">Pour une prestation indépendante ou une ancienne location qui figure déjà dans le site.</p><div class="mini-form">
+  const paymentsReady=phxAvailable('paiements');
+  el.innerHTML=hasFullAccess()&&phxLedger&&phxAvailable('factures','clients','locations')?`<details><summary class="btn btn-primary btn-sm">+ Ajouter une facture</summary><p class="panel-sub">Pour une prestation indépendante ou une ancienne location qui figure déjà dans le site.</p><div class="mini-form">
     <div class="fg"><label>Location existante (facultatif)</label><select id="fLocation" onchange="phxSelectLocation(this.value)"><option value="">Facture indépendante</option>${unbilled}</select></div>
     <div class="fg"><label>Client</label><select id="fC"><option value="">Choisir…</option>${phxClientOptions()}</select></div>
     <div class="fg"><label>Prestation</label><input id="fD"></div>
@@ -649,20 +681,22 @@ function renderFactures(){
     <div class="fg"><button class="btn btn-primary btn-sm" onclick="addFacture(this)">Créer la facture</button></div>
     </div></details>`:'';
   const table = document.getElementById('f-tbl');
-  if(!phxLedger){ table.textContent='Données financières indisponibles.'; return; }
+  if(!phxLedger||!phxAvailable('factures')){ table.textContent='Factures : lecture indisponible.'; return; }
   const entries=Object.entries(_factures).sort((a,b)=>String(b[1].date||'').localeCompare(String(a[1].date||'')) ||
     phxReference(b[0],b[1]).localeCompare(phxReference(a[0],a[1]),'fr',{numeric:true}));
   const rows=entries.flatMap(([id,f])=>{
     const v=phxInvoice(phxLedger,id);
     if(v.cancelled!==phxShowArchivedInvoices || (_showSoldesOnly&&!v.balance)) return [];
     const key=phxEsc(id);
-    const action=hasFullAccess()&&!v.cancelled?`
+    const action=hasFullAccess()&&!v.cancelled&&paymentsReady&&phxAvailable('clients')?`
       <button class="btn-edit" data-action="edit" data-id="${key}">Modifier</button>
       ${!v.cancelled && v.total && (v.pending || v.balance) ? `<button class="btn-edit" data-action="pay" data-id="${key}">${v.pending?'Vérifier paiement':'+ Paiement'}</button>`:''}
       <button class="btn-danger" data-action="cancel" data-id="${key}">Retirer</button>`:'';
-    const documentButtons=v.total&&!v.pending&&!v.cancelled?`<button class="btn-edit" data-action="print" data-id="${key}">Imprimer</button> <button class="btn-edit" data-action="share" data-id="${key}">Partager</button>`:'';
+    const documentButtons=v.total&&!v.pending&&!v.cancelled&&paymentsReady&&phxAvailable('clients')?`<button class="btn-edit" data-action="print" data-id="${key}">Imprimer</button> <button class="btn-edit" data-action="share" data-id="${key}">Partager</button>`:'';
     return [[phxEsc(phxReference(id,f)),phxEsc(f.date),clientName(f.client),phxEsc(f.description),fmt(v.total),
-      v.pending?'À vérifier':fmt(v.paid),v.pending?'—':fmt(v.balance),phxEsc(v.status),phxMovementHistory(v.movements),action+' '+documentButtons]];
+      !paymentsReady?'Indisponible':v.pending?'À vérifier':fmt(v.paid),
+      !paymentsReady||v.pending?'—':fmt(v.balance), !paymentsReady&&!v.cancelled?'Paiements indisponibles':phxEsc(v.status),
+      paymentsReady?phxMovementHistory(v.movements):'—',action+' '+documentButtons]];
   });
   table.innerHTML=`<button class="btn btn-ghost btn-sm" style="margin-bottom:8px" onclick="phxShowArchivedInvoices=!phxShowArchivedInvoices;clearSoldesFilter()">${phxShowArchivedInvoices?'Factures actives':'Factures archivées'}</button>`+phxTable(['Référence','Date','Client','Prestation','Montant','Reçu','Reste dû','Statut','Versements','Actions'],rows);
   table.querySelectorAll('[data-action]').forEach(button=>{
@@ -752,7 +786,7 @@ function drawLocTable(fc,ff,ft){
   const invoiceByLocation = new Map(Object.entries(_factures).filter(([,f])=>!phxCancelled(f)).map(([id,f])=>[f.location||id,id]));
   const rows=la.map(l=>{
     const invoiceId=invoiceByLocation.get(l.id);
-    const v=invoiceId&&phxLedger?phxInvoice(phxLedger,invoiceId):null;
+    const v=invoiceId&&phxLedger&&phxAvailable('factures','paiements')?phxInvoice(phxLedger,invoiceId):null;
     const eqCount=l.equipement?Object.keys(l.equipement).length:0;
     const needsReturn=eqCount>0 && !l.retourConfirme && !phxCancelled(l);
     const matCell = (eqCount
@@ -1770,7 +1804,7 @@ function renderIA(){
 
 
 function analyseData(question){
-  if(!phxLedger) return 'Données financières indisponibles pour ce compte.';
+  if(!phxLedger||!phxAvailable('factures','paiements','depenses','autresEntrees')) return 'Analyse indisponible : certaines données financières n’ont pas été chargées.';
   const fa = Object.values(_factures).filter(f=>!phxCancelled(f));
   const de = Object.values(_depenses);
   const cl = Object.values(_clients);
@@ -2770,7 +2804,7 @@ function openPrintWindow(title, bodyHtml, extraNote){
 }
 
 function exportFacturesPDF(){
-  if(!phxLedger) return;
+  if(!phxLedger||!phxAvailable('factures','paiements','clients')){alert('Le journal des paiements ou les fiches clients sont indisponibles.');return;}
   const entries=Object.entries(_factures).sort(phxOrder).filter(([id,f]) =>
     !phxCancelled(f) && (!_showSoldesOnly || phxInvoice(phxLedger,id).balance>0));
   const rows=entries.map(([id,f])=>{
