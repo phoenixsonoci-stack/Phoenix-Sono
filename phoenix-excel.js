@@ -39,10 +39,9 @@ async function phxExcelKey(kind, row) {
   return 'XL-'+Array.from(new Uint8Array(bytes).slice(0,16),byte=>byte.toString(16).padStart(2,'0')).join('');
 }
 
-function phxReadWorkbook(workbook, only) {
+function phxReadWorkbook(workbook) {
   const sheets={};
   for (const [name,expected] of Object.entries(phxSheets)) {
-    if (only && name!==only) continue;
     const sheet=workbook.Sheets[name];
     if(!sheet) continue;
     const [headers,...data]=XLSX.utils.sheet_to_json(sheet,{header:1,defval:'',blankrows:true,raw:true});
@@ -57,7 +56,7 @@ function phxReadWorkbook(workbook, only) {
       return [{line:i+2,values:values.map(value=>typeof value==='number'?value:phxText(value))}];
     });
   }
-  if(!Object.keys(sheets).length) throw Error(only?'Onglet introuvable dans le classeur : '+only : 'Aucun onglet du modèle Phoenix Sono.');
+  if(!Object.keys(sheets).length) throw Error('Aucun onglet du modèle Phoenix Sono.');
   return {sheets,date1904:Boolean(workbook.Workbook?.WBProps?.date1904)};
 }
 
@@ -264,7 +263,7 @@ function phxExcelBar(sheet='') {
   const target=sheet?phxEsc(sheet):'';
   return `<div style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 16px">
     <a class="btn btn-ghost btn-sm" href="Phoenix_Sono_Modele_Import.xlsx" download>Télécharger le modèle Excel</a>
-    <button class="btn btn-primary btn-sm" data-sheet="${target}" onclick="phxExcelOpen(this.dataset.sheet)">Importer Excel</button>
+    <button class="btn btn-primary btn-sm" data-sheet="${target}" onclick="phxExcelOpen(this.dataset.sheet)">Importer le classeur Excel</button>
   </div><div data-import-preview="${target}" aria-live="polite"></div>`;
 }
 
@@ -289,12 +288,16 @@ async function phxPreviewFile(input) {
   preview.textContent='Lecture du classeur…';
   try{
     const workbook=XLSX.read(await file.arrayBuffer(),{type:'array'});
-    const parsed=phxReadWorkbook(workbook,sheet);
+    const parsed=phxReadWorkbook(workbook);
     if(Object.values(parsed.sheets).flat().length>500) throw Error('Importez au maximum 500 lignes à la fois.');
     const plan=await phxPlanWorkbook(parsed,await phxExcelData(parsed.sheets));
-    const counts=plan.preview.reduce((total,{sheet})=>({...total,[sheet]:(total[sheet]||0)+1}),{});
+    const destinations = Object.entries(phxSheetTabs).flatMap(([name, tab]) => {
+      const group = {Inventaire:'equipements','Autres entrées':'autresEntrees','Prêts':'prets'}[name] || tab;
+      const count = Object.keys(plan.updates).filter(path => path.startsWith(group+'/')).length;
+      return count ? [phxEsc(name)+' : '+count] : [];
+    });
     preview.innerHTML=`<p>${plan.preview.length} ligne(s) à enregistrer · ${plan.skipped} déjà présentes · ${plan.errors.length} erreur(s)</p>
-      <p>${Object.entries(counts).map(([name,count])=>phxEsc(name)+' : '+count).join(' · ')}${plan.clients.length?' · '+plan.clients.length+' nouveau(x) client(s)':''}</p>
+      <p>${destinations.join(' · ')}</p>
       ${plan.errors.length?`<ul>${plan.errors.map(error=>`<li>${phxEsc(error)}</li>`).join('')}</ul>`:''}
       ${plan.preview.length?phxTable(['Onglet','Ligne','Libellé','Montant'],plan.preview.map(row=>[phxEsc(row.sheet),row.line,phxEsc(row.label),row.amount?fmt(row.amount):'—'])):''}
       ${plan.preview.length&&!plan.errors.length?'<button class="btn btn-primary btn-sm" onclick="phxCommitImport(this)">Confirmer l’import</button>':''}`;
@@ -332,10 +335,15 @@ async function phxCommitImport(button) {
       }
       await phxMulti(updates);
       phxPendingImport=null;
-      await renderDash();
+      const message = plan.preview.length+' ligne(s) importée(s).';
+      try {
+        await renderDash();
+      } catch (error) {
+        console.warn('Affichage après import Excel', error);
+      }
       const preview = phxExcelTarget(pending.preview.dataset.importPreview);
-      if (preview) preview.textContent=plan.preview.length+' ligne(s) enregistrée(s).';
-      showToast(plan.preview.length+' ligne(s) importée(s)','green');
+      if (preview) preview.textContent=message;
+      showToast(message,'green');
     }finally{
       await phxTransaction('meta/importExcel',current=>current?.owner===owner?{until:0}:undefined).catch(console.warn);
     }
