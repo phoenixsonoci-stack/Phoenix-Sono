@@ -694,7 +694,7 @@ function renderFactures(renderForm = true){
   const el=document.getElementById('f-form');
   const billedLocations = new Set(Object.entries(_factures).map(([id,f])=>f.location||id));
   const unbilled = Object.entries(_locations).filter(([id,l])=>!phxCancelled(l)&&!billedLocations.has(id))
-    .map(([id,l])=>`<option value="${phxEsc(id)}">${phxEsc(id)} · ${phxEsc(l.debut)} · ${clientName(l.client)}</option>`).join('');
+    .map(([id,l])=>`<option value="${phxEsc(id)}">${phxEsc(phxLocationCode(id,l))} · ${phxEsc(l.debut)} · ${clientName(l.client)}</option>`).join('');
   const paymentsReady=phxAvailable('paiements');
   if (renderForm) el.innerHTML=hasFullAccess()&&phxLedger&&phxAvailable('factures','clients','locations')?`<details><summary class="btn btn-primary btn-sm">+ Ajouter une facture</summary><p class="panel-sub">Pour une prestation indépendante ou une ancienne location qui figure déjà dans le site.</p><div class="mini-form">
     <div class="fg"><label>Location existante (facultatif)</label><select id="fLocation" onchange="phxSelectLocation(this.value)"><option value="">Facture indépendante</option>${unbilled}</select></div>
@@ -719,7 +719,7 @@ function renderFactures(renderForm = true){
       ${!v.cancelled && v.total && (v.pending || v.balance) ? `<button class="btn-edit" data-action="pay" data-id="${key}">${v.pending?'Vérifier paiement':'+ Paiement'}</button>`:''}
       <button class="btn-danger" data-action="cancel" data-id="${key}">Retirer</button>`:'';
     const documentButtons=v.total&&!v.pending&&!v.cancelled&&paymentsReady&&phxAvailable('clients')?`<button class="btn-edit" data-action="print" data-id="${key}">Imprimer</button> <button class="btn-edit" data-action="share" data-id="${key}">Partager</button>`:'';
-    return [[phxEsc(phxReference(id,f)),phxEsc(f.date),clientName(f.client),phxEsc(f.description),fmt(v.total),
+    return [[f.ancienneReference ? `<span title="Ancienne référence · ${phxEsc(f.ancienneReference)}">${phxEsc(phxReference(id,f))}</span>` : phxEsc(phxReference(id,f)),phxEsc(f.date),clientName(f.client),phxEsc(f.description),fmt(v.total),
       !paymentsReady?'Indisponible':v.pending?'À vérifier':fmt(v.paid),
       !paymentsReady||v.pending?'—':fmt(v.balance), !paymentsReady&&!v.cancelled?'Paiements indisponibles':phxEsc(v.status),
       paymentsReady?phxMovementHistory(v.movements,v.historicalPaid):'—',action+' '+documentButtons]];
@@ -737,6 +737,7 @@ function renderLocations(){
   // filters
   const cs=phxClientOptions();
   document.getElementById('loc-filters').innerHTML=`
+    ${hasFullAccess() ? '<button class="btn btn-ghost btn-sm" onclick="phxRepairLocationNumbers(this)">Harmoniser les numéros</button>' : ''}
     <div class="fg"><label>Client</label><select id="lcF" onchange="applyLocFilter()"><option value="">Tous les clients</option>${cs}</select></div>
     <div class="fg"><label>Période du</label><input id="lcFrom" type="date" onchange="applyLocFilter()"></div>
     <div class="fg"><label>Au</label><input id="lcTo" type="date" onchange="applyLocFilter()"></div>
@@ -821,7 +822,7 @@ function drawLocTable(fc,ff,ft){
           : `<span style="color:#B8791A;font-size:12px">${eqCount} sorti${eqCount>1?'s':''}</span>`)
       : `<span style="color:var(--dmuted,#888);font-size:12px">—</span>`)
       + (l.materielExterne ? `<br><span title="${phxEsc(l.materielExterne)}" style="font-size:11px;color:#4C51C4">🔗 externe</span>` : '');
-    return `<tr><td>${l.id||''}</td><td>${clientName(l.client)}</td><td>${l.debut||''}</td><td>${l.fin||''}</td><td>${phxEsc(l.forfait)}</td><td>${statusBadge(phxCancelled(l)?'Archivée':l.statut)}</td>${phxLedger?`<td>${v?fmt(v.total):"—"}</td><td>${v?(v.pending?"À vérifier":fmt(v.paid)):"—"}</td><td>${v&&!v.pending?fmt(v.balance):"—"}</td>`: ""}<td>${matCell}</td>${hasFullAccess()&&!phxCancelled(l)?`<td style="white-space:nowrap">
+    return `<tr><td>${phxEsc(phxLocationCode(l.id||l._id,l))}</td><td>${clientName(l.client)}</td><td>${l.debut||''}</td><td>${l.fin||''}</td><td>${phxEsc(l.forfait)}</td><td>${statusBadge(phxCancelled(l)?'Archivée':l.statut)}</td>${phxLedger?`<td>${v?fmt(v.total):"—"}</td><td>${v?(v.pending?"À vérifier":fmt(v.paid)):"—"}</td><td>${v&&!v.pending?fmt(v.balance):"—"}</td>`: ""}<td>${matCell}</td>${hasFullAccess()&&!phxCancelled(l)?`<td style="white-space:nowrap">
       ${needsReturn?`<button class="btn-edit" onclick="openEntityEdit('retour','${l.id||l._id}')" title="Confirmer le retour" aria-label="Confirmer le retour" style="background:#EEF0FF;border-color:#D7DBFA;color:#4C51C4">↩</button> `:''}
       <button class="btn-edit" onclick="openEntityEdit('location','${l.id||l._id}')" title="Modifier" aria-label="Modifier">✏</button> <button class="btn-danger" onclick="delLocation('${l.id||l._id}')" title="Retirer la location">Retirer</button></td>`:''} </tr>`;
   }).join('');
@@ -1473,7 +1474,7 @@ async function addFacture(button){
     if(location && (!_locations[location] || _locations[location].client!==client || phxCancelled(_locations[location])))
       throw Error('Vérifiez la location associée.');
     const payment=phxFirstPayment('f',total,id);
-    const [numero]=await phxReserveNumbers(1);
+    const numero = (location && phxLinkedReference(phxLocationCode(location,_locations[location]),date)) || (await phxReserveNumbers(1))[0];
     const facture=phxInvoiceRecord(id,{client,date,description,forfait,total,numero,...(location?{location}:{})},payment);
     if(location){
       const latest=(await dbGet('factures'))||{};
@@ -1494,12 +1495,14 @@ async function addLocation(button){
     if(fin<debut) throw Error('La fin précède le début de la location.');
     if(statut==='Terminée' && fin>phxToday()) throw Error('Une location future ne peut pas être terminée.');
     const id=phxUID('L');
-    const location={id,client,debut,fin,forfait,statut,description,equipement,materielExterne:phxValue('lExt'),retourConfirme:statut==='Terminée'};
+    const [code] = await phxReserveLocationCodes(1, await dbGet('locations'));
+    const location={id,numero:code,client,debut,fin,forfait,statut,description,equipement,materielExterne:phxValue('lExt'),retourConfirme:statut==='Terminée'};
     if(statut!=='Terminée') phoCheckReservation(location);
     const payment=phxFirstPayment('l',total,id);
-    const [numero]=await phxReserveNumbers(1);
+    const issued = phxToday();
+    const numero = phxLinkedReference(code,issued);
     await phxMulti({['locations/'+id]:location,
-      ['factures/'+id]:phxInvoiceRecord(id,{client,date:phxToday(),description,forfait,total,numero,location:id},payment)});
+      ['factures/'+id]:phxInvoiceRecord(id,{client,date:issued,description,forfait,total,numero,location:id},payment)});
     await renderDash();
     showToast('Location et facture '+numero+' enregistrées','green');
   });
@@ -3116,7 +3119,7 @@ async function exporterExcel(btn){
       .sort((a,b)=>b[1].debut>a[1].debut?1:-1)
       .map(([k,l])=>{
         const cl = _clients[l.client] || {};
-        return [l.id||k, l.client||'', cl.nom||'', l.debut||'', l.fin||'', l.forfait||'', l.statut||''];
+        return [phxLocationCode(k,l), l.client||'', cl.nom||'', l.debut||'', l.fin||'', l.forfait||'', l.statut||''];
       });
     const wsLocations = XLSX.utils.aoa_to_sheet([locHeaders, ...locRows]);
     wsLocations['!cols'] = [{wch:14},{wch:8},{wch:22},{wch:12},{wch:12},{wch:16},{wch:12}];

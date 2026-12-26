@@ -183,7 +183,9 @@ async function phxPlanWorkbook({sheets,date1904},data) {
       }
       case 'Factures': {
         const [name,tel,linked,service,plan,issued,price,received,paidOn,method]=r;
-        const location=phxText(linked);
+        const inputCode=phxText(linked);
+        const location=inputCode && (Object.hasOwn(known.locations,inputCode) ? inputCode :
+          Object.entries(known.locations).find(([id,row])=>phxLocationCode(id,row)===inputCode)?.[0] || inputCode);
         if(location && (!Object.hasOwn(known.locations,location)||phxCancelled(known.locations[location]))) throw Error('Location existante introuvable. Utilisez le code affiché dans Locations.');
         if(location && Object.entries(known.factures).some(([id,f])=>(f.location||id)===location)) throw Error('Cette location possède déjà une facture.');
         const client=location&&!phxText(name)?known.locations[location].client:(await getClient(name,tel)).id;
@@ -318,15 +320,31 @@ async function phxCommitImport(button) {
       if(plan.errors.length||JSON.stringify(plan)!==JSON.stringify(pending.plan)) throw Error('Les données ont changé depuis l’aperçu. Rechargez le classeur.');
       const ids=plan.clients.length?await phxReserveClientCodes(plan.clients.length,data.clients):[];
       const codes=new Map(plan.clients.map((id,i)=>[id,ids[i]]));
-      const numbers=plan.numbered.length?await phxReserveNumbers(plan.numbered.length,data.factures):[];
-      const invoices=new Map(plan.numbered.map((id,i)=>[id,numbers[i]]));
+      const locationsToNumber = Object.keys(plan.updates).filter(path => path.startsWith('locations/'));
+      const locationNumbers = locationsToNumber.length ? await phxReserveLocationCodes(locationsToNumber.length,data.locations) : [];
+      const locationCodes = new Map(locationsToNumber.map((path,i) => [path.split('/')[1],locationNumbers[i]]));
+      const invoices = new Map();
+      const standalone = [];
+      for (const id of plan.numbered) {
+        const invoice = plan.updates['factures/'+id];
+        const linked = data.locations?.[invoice.location];
+        const code = locationCodes.get(invoice.location) || (linked && phxLocationCode(invoice.location,linked));
+        const reference = phxLinkedReference(code,invoice.date);
+        if (reference) invoices.set(id,reference);
+        else standalone.push(id);
+      }
+      if (standalone.length) {
+        const numbers = await phxReserveNumbers(standalone.length,data.factures);
+        standalone.forEach((id,i) => invoices.set(id,numbers[i]));
+      }
       const updates={};
       for(const [path,record] of Object.entries(plan.updates)){
         const [group,id]=path.split('/');
         const code=group==='clients'?codes.get(id):null;
         updates[group+'/'+(code||id)]={...record,...(code?{id:code}:{}),
           ...(codes.has(record.client)?{client:codes.get(record.client)}:{}),
-          ...(group==='factures'?{numero:invoices.get(id)}:{})};
+          ...(group==='factures'?{numero:invoices.get(id)}:{}),
+          ...(group==='locations'?{numero:locationCodes.get(id)}:{})};
       }
       for(const [id,delta] of Object.entries(plan.equipmentDelta)){
         const path='equipements/'+id;

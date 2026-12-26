@@ -148,6 +148,60 @@ async function phxReserveClientCodes(count,existing) {
   return phxReserveSequence('dernierNumeroClient',count,existing,'C',3);
 }
 
+function phxLocationCode(id, location) {
+  return location.numero || location.id || id;
+}
+
+function phxLinkedReference(code, date) {
+  const suffix = /^L-(\d+)$/.exec(code)?.[1];
+  if (!suffix || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return null;
+  return 'PHX-' + date.replace(/-/g, '') + suffix.padStart(3, '0');
+}
+
+async function phxReserveLocationCodes(count, locations) {
+  return phxReserveSequence('dernierNumeroLocation', count, locations, 'L', 3);
+}
+
+async function phxRepairLocationNumbers(button) {
+  return phxAction(button, async () => {
+    const [locations, invoices] = await Promise.all([dbGet('locations'), dbGet('factures')]);
+    const candidates = Object.entries(locations || {})
+      .filter(([id, location]) => !/^L-\d+$/.test(phxLocationCode(id, location)))
+      .sort(([a, left], [b, right]) => String(left.debut || '').localeCompare(String(right.debut || '')) || a.localeCompare(b));
+    if (!candidates.length) {
+      showToast('Les locations ont déjà un numéro dans la série L.', 'green');
+      return;
+    }
+    const byLocation = new Map();
+    for (const [id, invoice] of Object.entries(invoices || {})) {
+      const key = invoice.location || id;
+      if (!byLocation.has(key)) byLocation.set(key, []);
+      byLocation.get(key).push([id, invoice]);
+    }
+    const label = candidates.map(([id, row]) => (row.debut || '') + ' · ' + (row.description || phxLocationCode(id,row)));
+    if (!confirm('Numéroter les locations suivantes dans leur ordre de date et harmoniser la référence de leurs factures actives ?\n\n' +
+      label.join('\n') + '\n\nLes anciennes références des factures seront conservées dans leur historique.')) return;
+    const codes = await phxReserveLocationCodes(candidates.length, locations);
+    const used = new Set(Object.entries(invoices || {}).map(([id, invoice]) => phxReference(id, invoice)));
+    const updates = {};
+    candidates.forEach(([id], index) => {
+      const numero = codes[index];
+      updates['locations/' + id + '/numero'] = numero;
+      const active = (byLocation.get(id) || []).filter(([, invoice]) => !phxCancelled(invoice));
+      if (active.length !== 1) return;
+      const [invoiceId, invoice] = active[0];
+      const reference = phxLinkedReference(numero, invoice.date);
+      if (!reference || used.has(reference)) return;
+      used.add(reference);
+      updates['factures/' + invoiceId + '/numero'] = reference;
+      updates['factures/' + invoiceId + '/ancienneReference'] = invoice.ancienneReference || phxReference(invoiceId, invoice);
+    });
+    await phxMulti(updates);
+    await renderDash();
+    showToast(candidates.length + ' location(s) renumérotée(s).', 'green');
+  });
+}
+
 const phxName = value => String(value || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'')
   .toLocaleLowerCase('fr').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const phxPhone = value => String(value || '').replace(/\D/g,'').replace(/^225(?=\d{10}$)/,'');
