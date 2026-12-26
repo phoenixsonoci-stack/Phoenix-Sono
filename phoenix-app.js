@@ -60,34 +60,6 @@ document.getElementById('yr').textContent = new Date().getFullYear();
 setTimeout(function(){ if(typeof loadPubGallery==='function') loadPubGallery(); }, 800);
 setTimeout(function(){ if(typeof loadPubCounter==='function') loadPubCounter(); }, 800);
 setTimeout(function(){ if(typeof loadPubCalendar==='function') loadPubCalendar(); }, 800);
-setTimeout(function(){ if(typeof initSplashScreen==='function') initSplashScreen(); }, 800);
-
-let _splashTimer=null;
-async function initSplashScreen(){
-  try{
-    const splash = await dbGet('splashAd');
-    if(!splash || !splash.src) return; // pas d'affiche définie = pas d'écran d'accueil
-    document.getElementById('splash-img').src = splash.src;
-    const el = document.getElementById('splash-screen');
-    el.style.display = 'flex';
-    document.body.style.overflow='hidden';
-    let n=5;
-    const countEl=document.getElementById('splash-count');
-    _splashTimer = setInterval(function(){
-      n--;
-      if(countEl) countEl.textContent = n;
-      if(n<=0) closeSplash();
-    }, 1000);
-  }catch(e){ console.warn('splash:', e); }
-}
-
-function closeSplash(){
-  if(_splashTimer) clearInterval(_splashTimer);
-  const el = document.getElementById('splash-screen');
-  if(el) el.style.display='none';
-  document.body.style.overflow='';
-}
-
 function fmt(n){ return (Number(n)||0).toLocaleString('fr-FR')+' FCFA'; }
 
 function toFrench(n){
@@ -214,6 +186,7 @@ async function tryLogin(){
     applyRoleTabVisibility();
     try{
       await renderDash();
+      phxWatchFinance();
     } catch(dashErr){
       console.error('Erreur au chargement du tableau de bord:', dashErr);
       showToast('⚠ Certaines données n\'ont pas pu se charger — rechargez la page.', 'red');
@@ -256,6 +229,7 @@ function applyRoleTabVisibility(){
 
 async function logout(){
   await firebase.auth().signOut();
+  phxStopFinanceWatch();
   phxLedger=null; phxPendingImport=null;
   role=null;
   backToSite();
@@ -302,11 +276,58 @@ document.getElementById('dashTabs').addEventListener('click',function(e){
 // ══════════════════════════════════════════════
 const MOIS=['Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'];
 
+let phxFinanceListeners = [];
+let phxFinanceTimer;
+let phxDashRequest = 0;
+
+function phxStopFinanceWatch(){
+  for (const [ref, listener] of phxFinanceListeners) ref.off('value', listener);
+  phxFinanceListeners = [];
+  clearTimeout(phxFinanceTimer);
+  phxDashRequest++;
+}
+
+function phxWatchFinance(){
+  phxStopFinanceWatch();
+  if (!configured || !phxLedger) return;
+  const groups = {
+    factures:'Factures', locations:'Locations', clients:'Clients', paiements:'Paiements',
+    autresEntrees:'AutresEntrees', depenses:'Depenses', prets:'Prets', remboursements:'Remboursements'
+  };
+  for (const [path, group] of Object.entries(groups)){
+    const ref = db.ref(path);
+    const listener = snapshot => {
+      if (!phxLedger) return;
+      const rows = snapshot.val() || {};
+      phxLedger[group] = path === 'depenses'
+        ? Object.fromEntries(Object.entries(rows).filter(([, row]) => !phxCancelled(row)))
+        : rows;
+      phxMissing.delete(path);
+      clearTimeout(phxFinanceTimer);
+      phxFinanceTimer = setTimeout(() => {
+        if (!phxLedger) return;
+        _factures = phxLedger.Factures;
+        _locations = phxLedger.Locations;
+        _clients = phxLedger.Clients;
+        _depenses = phxLedger.Depenses;
+        _autresEntrees = phxLedger.AutresEntrees;
+        renderFactures(false);
+        if (phxAvailable('locations')) drawLocTable(_locFilterClient, _locFilterFrom, _locFilterTo);
+        renderApercu();
+      }, 100);
+    };
+    phxFinanceListeners.push([ref, listener]);
+    ref.on('value', listener, error => console.warn('Synchronisation Phoenix Sono', path, error.code));
+  }
+}
+
 async function renderDash(){
+  const request = ++phxDashRequest;
   const keys = ['demandes','equipements','devis','pv','recus','locations','clients','factures','depenses','autresEntrees','paiements','prets','remboursements'];
   const restricted = ['factures','depenses','autresEntrees','paiements','prets','remboursements','pv','recus','devis'];
   const results = await Promise.allSettled(keys.map(key => role==='marketing'&&restricted.includes(key) ?
     Promise.resolve(null) : dbGet(key)));
+  if (request !== phxDashRequest) return;
   const [dem,eq,dv,pv,recus,lo,cl,fa,de,ae,pay,loans,refunds] = results.map(result => result.status === 'fulfilled' ? result.value || {} : {});
   _demandes=dem; _equipements=eq; _devis=dv; _pv=pv; _recus=recus; _locations=lo; _clients=cl;
   _factures=fa; _depenses=Object.fromEntries(Object.entries(de).filter(([,d])=>!phxCancelled(d))); _autresEntrees=ae;
@@ -357,8 +378,12 @@ function renderApercu(){
   const paymentsReady=phxAvailable('factures','paiements');
   const loansReady=phxAvailable('prets','remboursements');
   const cashReady=paymentsReady&&loansReady&&phxAvailable('autresEntrees','depenses');
+  const importPreview = exportArea.querySelector('[data-import-preview]');
   exportArea.innerHTML = hasFullAccess() && phxLedger && cashReady && phxAvailable('clients','locations') ?
     '<button class="btn btn-ghost" onclick="exporterExcel(this)">Exporter le rapport Excel</button>' : '';
+  if (hasFullAccess()) exportArea.insertAdjacentHTML('beforeend', phxExcelBar());
+  const nextPreview = exportArea.querySelector('[data-import-preview]');
+  if (importPreview && nextPreview) nextPreview.replaceWith(importPreview);
   const netChip = document.getElementById('netChipVal');
   if(!phxLedger){
     netChip.textContent='—';
@@ -665,13 +690,13 @@ function phxPrintable(key){
   return {...f,acompte:invoice.paid,solde:invoice.balance,statut:invoice.status};
 }
 
-function renderFactures(){
+function renderFactures(renderForm = true){
   const el=document.getElementById('f-form');
   const billedLocations = new Set(Object.entries(_factures).map(([id,f])=>f.location||id));
   const unbilled = Object.entries(_locations).filter(([id,l])=>!phxCancelled(l)&&!billedLocations.has(id))
     .map(([id,l])=>`<option value="${phxEsc(id)}">${phxEsc(id)} · ${phxEsc(l.debut)} · ${clientName(l.client)}</option>`).join('');
   const paymentsReady=phxAvailable('paiements');
-  el.innerHTML=hasFullAccess()&&phxLedger&&phxAvailable('factures','clients','locations')?`<details><summary class="btn btn-primary btn-sm">+ Ajouter une facture</summary><p class="panel-sub">Pour une prestation indépendante ou une ancienne location qui figure déjà dans le site.</p><div class="mini-form">
+  if (renderForm) el.innerHTML=hasFullAccess()&&phxLedger&&phxAvailable('factures','clients','locations')?`<details><summary class="btn btn-primary btn-sm">+ Ajouter une facture</summary><p class="panel-sub">Pour une prestation indépendante ou une ancienne location qui figure déjà dans le site.</p><div class="mini-form">
     <div class="fg"><label>Location existante (facultatif)</label><select id="fLocation" onchange="phxSelectLocation(this.value)"><option value="">Facture indépendante</option>${unbilled}</select></div>
     <div class="fg"><label>Client</label><select id="fC"><option value="">Choisir…</option>${phxClientOptions()}</select></div>
     <div class="fg"><label>Prestation</label><input id="fD"></div>
@@ -2564,21 +2589,6 @@ function renderPub(){
   }
   el.innerHTML = `
     <div style="margin-bottom:24px">
-      <h2 style="font-size:18px;font-weight:700;margin-bottom:6px">🖼️ Écran d'accueil (affiche 5 secondes)</h2>
-      <p style="font-size:13px;color:var(--muted)">S'affiche à chaque visite du site public, avant la page d'accueil. Le visiteur peut passer immédiatement s'il le souhaite.</p>
-    </div>
-    <div style="background:var(--bg2);border:2px dashed var(--border);border-radius:12px;padding:24px;text-align:center;margin-bottom:24px">
-      <div id="splash-preview" style="margin-bottom:14px"></div>
-      <input type="file" id="splashFile" accept="image/*" style="display:none" onchange="handleSplashUpload(this)">
-      <button class="btn btn-primary btn-sm" onclick="document.getElementById('splashFile').click()">Choisir une nouvelle affiche</button>
-      <button class="btn btn-ghost btn-sm" onclick="removeSplash()" style="margin-left:8px">Retirer l'affiche (désactiver l'écran)</button>
-      <div id="splashProgress" style="font-size:12px;color:var(--muted);margin-top:8px"></div>
-      <div style="margin-top:18px;padding-top:18px;border-top:1px solid var(--border)">
-        <div style="font-size:13px;font-weight:600;margin-bottom:10px">Ou choisir directement depuis votre catalogue d'images</div>
-        <div id="splash-catalog"></div>
-      </div>
-    </div>
-    <div style="margin-bottom:24px">
       <h2 style="font-size:18px;font-weight:700;margin-bottom:6px">Gérer la galerie publique</h2>
       <p style="font-size:13px;color:var(--muted)">Les images et vidéos que vous ajoutez ici s'affichent automatiquement dans la section "Galerie" du site public.</p>
     </div>
@@ -2603,77 +2613,6 @@ function renderPub(){
     </div>
     <div id="gallery-list"></div>`;
   loadGalleryList();
-  loadSplashPreview();
-  loadSplashCatalog();
-}
-
-async function loadSplashPreview(){
-  const el = document.getElementById('splash-preview');
-  if(!el) return;
-  try{
-    const splash = await dbGet('splashAd');
-    el.innerHTML = (splash && splash.src)
-      ? `<img src="${splash.src}" alt="Affiche actuelle de l'écran d'accueil" style="max-width:220px;max-height:220px;border-radius:10px;display:block;margin:0 auto">`
-      : `<div style="font-size:13px;color:var(--muted)">Aucune affiche définie — l'écran d'accueil est désactivé.</div>`;
-  }catch(e){ console.warn('splash preview:', e); }
-}
-
-async function loadSplashCatalog(){
-  const el = document.getElementById('splash-catalog');
-  if(!el) return;
-  try{
-    const items = await dbGet('gallery') || {};
-    const images = Object.entries(items).filter(([k,v])=>v.type==='image').sort((a,b)=>b[1].ts-a[1].ts);
-    el.innerHTML = images.length
-      ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:8px;max-width:520px;margin:0 auto">
-          ${images.map(([k,v])=>`<img src="${v.src}" onclick="chooseSplashFromGallery('${k}')" title="${escapeHTML(v.caption||'Utiliser comme affiche d\u2019accueil')}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;cursor:pointer;border:2px solid transparent;transition:border-color .15s" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='transparent'">`).join('')}
-        </div>`
-      : `<div style="font-size:12px;color:var(--muted)">Aucune image dans votre galerie pour l'instant — ajoutez-en une ci-dessous pour pouvoir la réutiliser ici.</div>`;
-  } catch(e){ console.warn('splash catalog:', e); }
-}
-
-async function chooseSplashFromGallery(k){
-  if(!canManagePub()) return;
-  const items = await dbGet('gallery') || {};
-  const item = items[k];
-  if(!item || !item.src){ showToast('⚠ Image introuvable', 'red'); return; }
-  await dbSet('splashAd', {src:item.src, updated: Date.now()});
-  showToast('✅ Affiche d\'accueil mise à jour depuis la galerie !', 'green');
-  loadSplashPreview();
-}
-
-async function handleSplashUpload(input){
-  if(!canManagePub()) return;
-  const file = input.files[0]; if(!file) return;
-  document.getElementById('splashProgress').textContent = 'Compression en cours…';
-  const reader = new FileReader();
-  reader.onload = function(e){
-    const img = new Image();
-    img.onload = async function(){
-      const canvas = document.createElement('canvas');
-      const maxDim = 1000;
-      let w = img.width, h = img.height;
-      if(w > maxDim){ h = Math.round(h*maxDim/w); w = maxDim; }
-      if(h > maxDim){ w = Math.round(w*maxDim/h); h = maxDim; }
-      canvas.width = w; canvas.height = h;
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      const src = canvas.toDataURL('image/jpeg', 0.82);
-      if(src.length > 2500000){ document.getElementById('splashProgress').textContent = '⚠ Image trop grande même compressée, essayez une photo plus petite.'; return; }
-      await dbSet('splashAd', {src, updated: Date.now()});
-      document.getElementById('splashProgress').textContent = '✓ Affiche mise à jour !';
-      loadSplashPreview();
-    };
-    img.src = e.target.result;
-  };
-  reader.readAsDataURL(file);
-}
-
-async function removeSplash(){
-  if(!canManagePub()) return;
-  if(!confirm("Désactiver l'écran d'accueil ?")) return;
-  await dbSet('splashAd', null);
-  showToast('✅ Écran d\'accueil désactivé', 'green');
-  loadSplashPreview();
 }
 
 async function handleImageUpload(input){

@@ -41,7 +41,7 @@ async function phxTransaction(path, update) {
     // Prime the local cache so a transaction on an older record can inspect it.
     await db.ref(path).once('value');
     const result = await db.ref(path).transaction(update, undefined, false);
-    if (!result.committed) throw Error('Cette opération ne correspond plus aux données. Actualisez puis vérifiez le dossier.');
+    if (!result.committed) throw Error('Le dossier a changé entre-temps. Rouvrez-le et vérifiez les dernières données.');
     return result.snapshot.val();
   }
   const [group, key] = path.split('/');
@@ -199,52 +199,126 @@ function phxFirstPayment(prefix, total, facture) {
 }
 
 async function phxPaymentPrompt(id) {
-  return phxRecordMovement(id, false);
+  if (!hasFullAccess() || !phxLedger || phxGet('phx-payment-dialog')) return;
+  if (!phxLedger.Factures[id]) return;
+  const invoice = phxInvoice(phxLedger, id);
+  if (!invoice.total || invoice.cancelled || (!invoice.pending && !invoice.balance)) return;
+  const limit = invoice.pending ? invoice.total : invoice.balance;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'phx-payment-dialog';
+  dialog.className = 'modal';
+  dialog.setAttribute('aria-labelledby', 'phx-payment-title');
+  dialog.innerHTML = `<form>
+    <h3 id="phx-payment-title">${invoice.pending ? 'Vérifier le paiement' : 'Ajouter un paiement'}</h3>
+    <p class="sub">${invoice.pending ? 'Montant facturé' : 'Reste dû'} · ${fmt(limit)}</p>
+    <div class="fg"><label for="phx-paid-amount">Montant reçu (FCFA)</label>
+      <input id="phx-paid-amount" type="number" min="${invoice.pending ? 0 : 1}" max="${limit}" step="1" required autofocus></div>
+    ${invoice.pending ? '<p class="sub">Saisissez 0 si vous avez vérifié qu’aucun paiement n’a été reçu.</p>' : ''}
+    <fieldset style="border:0;padding:0">
+      <div class="fg"><label for="phx-paid-date">Date réelle du versement</label>
+        <input id="phx-paid-date" type="date" max="${phxToday()}" required></div>
+      <div class="fg"><label for="phx-paid-mode">Moyen de paiement</label>
+        <select id="phx-paid-mode">${phxModes.map(mode => `<option>${phxEsc(mode)}</option>`).join('')}</select></div>
+    </fieldset>
+    <p role="alert" style="color:var(--red)"></p>
+    <div class="modal-btns"><button class="btn btn-primary" type="submit">Enregistrer</button>
+      <button class="btn btn-ghost" type="button">Annuler</button></div>
+  </form>`;
+  document.body.append(dialog);
+  const amount = phxGet('phx-paid-amount');
+  const date = phxGet('phx-paid-date');
+  const mode = phxGet('phx-paid-mode');
+  const details = dialog.querySelector('fieldset');
+  const submit = dialog.querySelector('[type="submit"]');
+  const cancel = dialog.querySelector('[type="button"]');
+  date.value = invoice.pending ? '' : phxToday();
+  amount.addEventListener('input', () => {
+    details.disabled = amount.value !== '' && amount.valueAsNumber === 0;
+    details.hidden = details.disabled;
+  });
+  cancel.onclick = () => dialog.close();
+  dialog.addEventListener('close', () => dialog.remove(), {once:true});
+  dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
+  dialog.querySelector('form').onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled || !hasFullAccess()) return;
+    submit.disabled = cancel.disabled = true;
+    const errorText = dialog.querySelector('[role="alert"]');
+    errorText.textContent = '';
+    try {
+      await phxRecordMovement(id, false, {
+        amount:amount.value, date:date.value, mode:mode.value, pending:invoice.pending
+      });
+      dialog.close();
+    } catch (error) {
+      errorText.textContent = /permission[_ -]?denied/i.test(error.code || error.message)
+        ? 'Firebase a refusé l’enregistrement. Vérifiez les droits de lecture du journal des paiements et d’écriture des factures.'
+        : error.message;
+    } finally {
+      submit.disabled = cancel.disabled = false;
+    }
+  };
+  dialog.showModal();
 }
 
 async function phxRepayPrompt(id) {
-  return phxRecordMovement(id, true);
+  return phxAction(null, () => phxRecordMovement(id, true));
 }
 
-async function phxRecordMovement(id, loan) {
-  return phxAction(null, async () => {
-    const data = await phxRead();
-    const record = (loan ? data.Prets : data.Factures)[id];
-    if (!record) throw Error('Dossier introuvable.');
-    const inv = loan ? null : phxInvoice(data,id);
-    if (inv?.cancelled) throw Error('Cette facture est annulée.');
-    const reconcile = inv?.pending;
-    const limit = loan ? Number(record.montant) - phxSum(phxMovements(data,id,record,true)) : reconcile ? inv.total : inv.balance;
-    if (limit <= 0) throw Error('Aucun montant à verser.');
-    const raw = prompt(reconcile ? 'Montant historique réellement reçu. Saisissez 0 si vous avez vérifié qu’aucun règlement n’a eu lieu.' : `Montant du ${loan?'remboursement':'paiement'} (reste ${fmt(limit)})`, reconcile ? '' : String(limit));
-    if (raw === null) return;
-    if (!raw.trim()) throw Error('Saisissez le montant vérifié.');
-    const montant = phxAmount(raw);
-    if (montant > limit || (!reconcile && !montant)) throw Error('Montant hors limite.');
-    const dateInput = montant ? prompt('Date réelle du versement (AAAA-MM-JJ)', reconcile ? '' : phxToday()) : '';
-    if (dateInput === null) return;
-    const date = montant ? phxDate(dateInput) : '';
-    if (date > phxToday() || (loan && date < record.date)) throw Error('Date de versement incohérente.');
-    const modeInput = montant ? prompt('Moyen de paiement', 'Espèces') : '';
-    if (modeInput === null) return;
-    if (reconcile && !confirm(`Confirmer le montant historique vérifié de ${fmt(montant)} ?`)) return;
-    const movementId = phxUID(loan?'REM':'ENC');
-    const movement = {id:movementId, [loan?'pret':'facture']:id, montant, date, mode:modeInput.trim() || 'Inconnu'};
-    await phxTransaction((loan?'prets/':'factures/') + id, current => {
-      if (!current || phxCancelled(current)) return undefined;
-      const state = loan ? null : phxInvoice(data,id,current);
-      const remaining = loan ? Number(current.montant) - phxSum(phxMovements(data,id,current,true)) :
-        reconcile && state.pending ? state.total : state.balance;
-      if ((!loan && Boolean(reconcile) !== state.pending) || montant > remaining) return undefined;
-      const update = montant ? {mouvements:{...current.mouvements, [movementId]:movement}} : {};
-      if (loan) return {...current,...update};
-      const paid = state.paid + montant;
-      return {...current,...update,historiqueVerifie:true,encaissementAnterieur:state.historicalPaid,acompte:paid,solde:state.total-paid,
-        statut:paid === state.total ? 'Payé' : paid ? 'Acompte Payé' : 'Impayé'};
-    });
-    await renderDash();
-    showToast(loan ? 'Remboursement enregistré' : reconcile ? 'Historique vérifié' : 'Paiement enregistré','green');
+async function phxRecordMovement(id, loan, payment) {
+  const collection = loan ? 'prets' : 'factures';
+  const path = collection + '/' + id;
+  const [record, journal] = await Promise.all([
+    dbGet(path), dbGet(loan ? 'remboursements' : 'paiements')
+  ]);
+  const data = loan ? {Remboursements:journal || {}} : {Paiements:journal || {}};
+  if (!record) throw Error('Dossier introuvable.');
+  const inv = loan ? null : phxInvoice(data,id,record);
+  if (inv?.cancelled) throw Error('Cette facture est annulée.');
+  const reconcile = inv?.pending;
+  const limit = loan ? Number(record.montant) - phxSum(phxMovements(data,id,record,true)) : reconcile ? inv.total : inv.balance;
+  if (limit <= 0) throw Error('Aucun montant à verser.');
+  if (payment && payment.pending !== reconcile) throw Error('Le statut a changé. Fermez et rouvrez la facture.');
+  const raw = payment ? payment.amount : prompt(`Montant du remboursement (reste ${fmt(limit)})`, String(limit));
+  if (raw === null) return;
+  if (!raw.trim()) throw Error('Saisissez le montant vérifié.');
+  const montant = phxAmount(raw);
+  if (montant > limit || (!reconcile && !montant)) throw Error('Montant hors limite.');
+  const dateInput = montant ? (payment ? payment.date : prompt('Date réelle du versement (AAAA-MM-JJ)', phxToday())) : '';
+  if (dateInput === null) return;
+  const date = montant ? phxDate(dateInput) : '';
+  if (date > phxToday() || (loan && date < record.date)) throw Error('Date de versement incohérente.');
+  const modeInput = montant ? (payment ? payment.mode : prompt('Moyen de paiement', 'Espèces')) : '';
+  if (modeInput === null) return;
+  const movementId = phxUID(loan?'REM':'ENC');
+  const movement = {id:movementId, [loan?'pret':'facture']:id, montant, date, mode:modeInput.trim() || 'Inconnu'};
+  const saved = await phxTransaction(path, current => {
+    if (!current || phxCancelled(current)) return undefined;
+    const state = loan ? null : phxInvoice(data,id,current);
+    const remaining = loan ? Number(current.montant) - phxSum(phxMovements(data,id,current,true)) :
+      reconcile && state.pending ? state.total : state.balance;
+    if ((!loan && Boolean(reconcile) !== state.pending) || montant > remaining) return undefined;
+    const update = montant ? {mouvements:{...current.mouvements, [movementId]:movement}} : {};
+    if (loan) return {...current,...update};
+    const paid = state.paid + montant;
+    return {...current,...update,historiqueVerifie:true,historiqueInconnu:false,encaissementAnterieur:state.historicalPaid,acompte:paid,solde:state.total-paid,
+      statut:paid === state.total ? 'Payé' : paid ? 'Acompte Payé' : 'Impayé'};
   });
+  try {
+    if (!loan && phxLedger) {
+      _factures = {...phxLedger.Factures, [id]:saved};
+      phxLedger.Factures = _factures;
+      renderFactures(false);
+      drawLocTable(_locFilterClient, _locFilterFrom, _locFilterTo);
+      renderApercu();
+    }
+    await renderDash();
+    const invoice = loan ? null : phxInvoice(data,id,saved);
+    showToast(loan ? 'Remboursement enregistré' : `${invoice.status} · Reste dû : ${fmt(invoice.balance)}`,'green');
+  } catch (error) {
+    console.warn('Affichage après enregistrement', error);
+    showToast('Versement enregistré. La synchronisation de l’affichage est en cours.', 'green');
+  }
 }
 
 async function phxNewLoan(button) {

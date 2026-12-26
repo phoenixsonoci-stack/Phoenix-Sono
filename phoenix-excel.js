@@ -332,8 +332,9 @@ async function phxCommitImport(button) {
       }
       await phxMulti(updates);
       phxPendingImport=null;
-      pending.preview.textContent=plan.preview.length+' ligne(s) enregistrée(s).';
       await renderDash();
+      const preview = phxExcelTarget(pending.preview.dataset.importPreview);
+      if (preview) preview.textContent=plan.preview.length+' ligne(s) enregistrée(s).';
       showToast(plan.preview.length+' ligne(s) importée(s)','green');
     }finally{
       await phxTransaction('meta/importExcel',current=>current?.owner===owner?{until:0}:undefined).catch(console.warn);
@@ -365,6 +366,4 @@ function phxMountExcel(){
     input.onchange=()=>phxPreviewFile(input);
     document.body.append(input);
   }
-  const area=phxGet('export-btn-area');
-  if(hasFullAccess()&&area) area.insertAdjacentHTML('beforeend',phxExcelBar());
 }
